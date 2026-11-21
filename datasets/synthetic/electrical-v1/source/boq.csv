@@ -1,0 +1,16 @@
+line_no,item_code,description,specification,quantity,unit,source_ref,notes
+1,BOQ-001,MCCB 100A 4P 36kA,"Rated current 100 A; 4-pole; Icu 36 kA at 415 V AC; thermal-magnetic trip",8,nos,BOQ-BLK-B L1,
+2,BOQ-002,MCCB 250A 4P 36kA,"Rated current 250 A; 4-pole; Icu 36 kA at 415 V AC; adjustable thermal release",4,nos,BOQ-BLK-B L2,
+3,BOQ-003,Contactor 65A 3P with 230V AC coil,"AC-3 rating 65 A; 3-pole; coil 230 V AC 50 Hz; auxiliary 1NO+1NC",12,nos,BOQ-BLK-B L3,
+4,BOQ-004,Air Circuit Breaker 1600A 4P,"Rated current 1600 A; 4-pole; Icu 50 kA at 415 V AC; electronic LSIG trip",1,nos,BOQ-BLK-B L4,
+5,BOQ-005,Distribution board 12-way TPN,"12-way TPN DB; IP42; door interlock; copper busbar 125 A",6,nos,BOQ-BLK-B L5,
+6,BOQ-006,XLPE power cable 4C x 70 sq mm Al armoured,"1.1 kV grade; 4 core x 70 mm2 aluminium conductor; XLPE insulation; steel-wire armoured",500,metre,BOQ-BLK-B L6,Length includes 10% site wastage allowance
+7,BOQ-007,XLPE power cable 4C x 25 sq mm Cu armoured,"1.1 kV grade; 4 core x 25 mm2 copper conductor; XLPE insulation; steel-wire armoured",650,metre,BOQ-BLK-B L7,
+8,BOQ-008,Control cable 7C x 1.5 sq mm Cu,"1.1 kV grade; 7 core x 1.5 mm2 copper; PVC insulation; unarmoured",1200,metre,BOQ-BLK-B L8,
+9,BOQ-009,Cable tray 300 mm perforated GI,"Hot-dip galvanised perforated tray; 300 mm wide x 50 mm deep; 2 m lengths",240,metre,BOQ-BLK-B L9,
+10,BOQ-010,Earthing strip 25 x 3 mm electrolytic copper,"Bare electrolytic copper strip; 25 mm x 3 mm",180,metre,BOQ-BLK-B L10,
+11,BOQ-011,Industrial LED luminaire 150 W IP65,"150 W LED high-bay; 5000 K; IP65; polycarbonate cover; 120 degree beam",45,nos,BOQ-BLK-B L11,
+12,BOQ-012,Emergency exit light LED 3 W,"LED exit sign; 3 W; 3-hour battery backup; surface mount; green legend",20,nos,BOQ-BLK-B L12,
+13,BOQ-013,Capacitor bank 100 kVAr detuned,"Automatic PFC panel; 100 kVAr at 415 V; detuned with 7% reactor; 8 steps",1,nos,BOQ-BLK-B L13,
+14,BOQ-014,Multi-function power analyser,"Panel-mount 3-phase meter; records V, I, P, Q, PF, THD; RS-485 Modbus RTU",2,nos,BOQ-BLK-B L14,
+15,BOQ-015,Push-button station 2-way weatherproof IP65,"IP65 enclosure; 2 push-buttons (start/stop); 1 emergency red mushroom; weatherproof",6,nos,BOQ-BLK-B L15,

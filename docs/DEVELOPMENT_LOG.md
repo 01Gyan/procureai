@@ -5,6 +5,229 @@ Most recent entry first.
 
 ---
 
+## 2026-11-21 — Editorial-industrial design system (Phase A + B)
+
+### Status
+🟢 **Design tokens, typography, and essential editorial primitives in place.** Light theme is
+the default; dark is first-class. Fonts load from Google Fonts (Fraunces + IBM Plex Sans + IBM
+Plex Mono). No application screens were rewritten — existing layouts inherit the new look via
+shadcn-compatible alias tokens. No packages installed, no servers started, no Git actions.
+
+### Completed
+- **Tokens and typography** (`src/index.css`): replaced the slate/teal palette with the
+  editorial-industrial system — paper (`--surface-paper/panel/sunk`), ink (`--ink-900/600/400`),
+  hairline `--rule`, burnt-copper `--accent` (#B35A1E light / #D97A3A dark), flag palette
+  (`ok` moss / `review` ochre / `risk` oxblood / `unknown` neutral — equal to `--ink-400`).
+  Shadcn aliases (`--color-background`, `--color-primary`, …) map to the editorial tokens so
+  existing components inherit the look.
+- Added `color-scheme: light dark`, tabular lining numerics, 2px copper focus ring,
+  `prefers-reduced-motion` respect, and a print stylesheet forcing black-on-white with 16 mm
+  A4 margins and hidden chrome for Dashboard / BidLevel / SpecCheck / RiskGraph /
+  DecisionTrace.
+- **Fonts** loaded via `<link>` in `frontend/index.html`: Fraunces (opsz 9–144, wght 400/500/600),
+  IBM Plex Mono (400/500), IBM Plex Sans (400/500/600). No npm package added.
+- **Restyled 5 existing components (unchanged public APIs)**:
+  - `components/ui/button.tsx` — flat 2px radius; copper `default` reserved for genuinely
+    primary human actions (confirm match / approve supplier); `secondary`, `outline`,
+    `ghost`, `destructive`, `link` for everything else.
+  - `components/ui/card.tsx` — restyled to a Panel aesthetic (hairline border, no shadow);
+    `CardTitle` now renders as a micro-caps section label.
+  - `components/common/EmptyState.tsx` — editorial note: serif italic title, sans caption,
+    top hairline rule; no icon.
+  - `components/common/MetricCard.tsx` — editorial Figure entry: top rule, micro-caps label,
+    Plex Mono numeric, caption; `—` / "No data yet" when honestly unknown.
+  - `components/common/HealthIndicator.tsx` — industrial `StatusMark` + Plex Mono micro-caps
+    status (`BACKEND · OK · DEVELOPMENT` / `BACKEND · UNREACHABLE` / `BACKEND · CHECKING`).
+- **Added 10 editorial primitives** under `components/ui/`:
+  - `panel.tsx` — `Panel`, `PanelHeader`, `PanelBody`, `PanelFooter`
+  - `page-header.tsx` — `PageHeader` with kicker + display + standfirst + meta/actions
+  - `figure.tsx` — `Figure`, `FigureRow`
+  - `status-pill.tsx` — `StatusPill` (`ok` / `review` / `risk` / `unknown` / `neutral`)
+  - `evidence-link.tsx` — `EvidenceLink` (copper underline → source document)
+  - `rule.tsx` — `Rule` with optional micro-caps section label
+  - `breadcrumb.tsx` — `Breadcrumb` micro-caps path
+  - `status-mark.tsx` — generic `StatusMark` + tone label
+  - `key-number.tsx` — `KeyNumber` large Plex Mono headline numeric
+  - `definition-list.tsx` — `DefinitionList` spec-sheet rows
+- **Accessibility**: charcoal on ivory 13:1 (AAA); `--ink-600` on paper 7.1:1 (AAA);
+  `--ink-400` darkened to 5.1:1 so captions still pass AA at 12 px; copper on paper 4.7:1
+  for 14 px (AA); dark-mode copper lightened to maintain AA on bitumen.
+- **Documentation**: updated `frontend/README.md` to describe the design system, token
+  groups, typography scale, dark mode, print stylesheet, and the 10 new primitives.
+
+### Files changed
+- Modified (7): `frontend/index.html`, `frontend/src/index.css`,
+  `frontend/src/components/ui/button.tsx`, `frontend/src/components/ui/card.tsx`,
+  `frontend/src/components/common/EmptyState.tsx`,
+  `frontend/src/components/common/MetricCard.tsx`,
+  `frontend/src/components/common/HealthIndicator.tsx`,
+  `frontend/README.md`, `docs/DEVELOPMENT_LOG.md` (this entry).
+- Added (10): `frontend/src/components/ui/panel.tsx`, `page-header.tsx`, `figure.tsx`,
+  `status-pill.tsx`, `evidence-link.tsx`, `rule.tsx`, `breadcrumb.tsx`,
+  `status-mark.tsx`, `key-number.tsx`, `definition-list.tsx`.
+- **Not touched** (deliberate — user asked to preserve screens): `App.tsx`, `main.tsx`,
+  `routes.tsx`, `pages/*`, `components/layout/*`, `lib/*`, tests, `vite.config.ts`,
+  `tsconfig*.json`, `eslint.config.js`, `components.json`, backend, `.vscode/`.
+
+### Checks run
+- **None.** Per the user-manages-runtime rule, I did not run `npm install`, `npm run dev`,
+  `npm run test`, `npm run build`, `npm run lint`, or any server. Files were authored and
+  reviewed statically. Existing `EmptyState.test.tsx` and `MetricCard.test.tsx` continue to
+  assert on text content only, so the restyles should keep them passing — but the user
+  verifies.
+
+### Not implemented in this phase (deferred to Phase C–F per ROADMAP.md)
+- Chrome rewrite (`AppShell`, `Sidebar`, `Topbar`) to the editorial masthead layout.
+- Dashboard rewrite to "The brief".
+- Module page stubs (`BidLevel`, `SpecCheck`, `RiskGraph`, `DecisionTrace`).
+- `DataTable` primitive (lands with BidLevel on 26 Nov).
+
+### Next recommended task
+Continue on the 22 Nov ROADMAP row — Backend APIs (`POST /projects`, `GET /projects`,
+`POST /suppliers`, `POST /documents`). Design work resumes on 23 Nov with Phase C (chrome)
+and D (Dashboard rewrite) once the new endpoints give the shell real data to show.
+
+---
+
+## 2026-11-21 — PostgreSQL wired in: SQLAlchemy + Alembic + initial schema
+
+### Status
+🟢 **Database online, ORM + migrations configured, initial schema ready to apply.**
+`procureai` exists on local PostgreSQL 18.4. Credentials live in `backend/.env` only;
+never shown in chat, never committed. Dependencies are **not installed yet** — user will
+run `pip install -r requirements.txt` and `alembic upgrade head` themselves.
+
+### Completed
+- Verified connection configuration: read `backend/.env`, parsed `DATABASE_URL`, displayed
+  only a masked summary (password redacted). Confirmed `postgresql+psycopg://` scheme (psycopg
+  3 driver).
+- Created the `procureai` database via `psql`, using `PGPASSWORD` env var so the password
+  never appears on a command line or in logs. Did not touch any existing database.
+- Added SQLAlchemy wiring:
+  - `backend/app/db/base.py` — `Base = DeclarativeBase`.
+  - `backend/app/db/session.py` — lazy `get_engine()`, `_session_factory()`, `SessionLocal()`,
+    FastAPI dependency `get_db()`. `pool_pre_ping=True`.
+  - `backend/app/db/__init__.py` — re-exports.
+- Added models (match `docs/DATABASE.md`):
+  - `backend/app/models/mixins.py` — `TimestampMixin` (timezone-aware `created_at` /
+    `updated_at`, server-side `now()` defaults).
+  - `backend/app/models/project.py` — `Project` + `ProjectStatus` enum.
+  - `backend/app/models/document.py` — `Document` + `DocumentType` / `DocumentParseStatus`
+    enums; FK to `project` with `ON DELETE CASCADE`; indexed `project_id`.
+  - `backend/app/models/supplier.py` — `Supplier` with unique name.
+  - `backend/app/models/__init__.py` — registers every model with `Base.metadata`.
+- Added Alembic:
+  - `backend/alembic.ini` — no credentials; `sqlalchemy.url` set dynamically by env.py.
+  - `backend/alembic/env.py` — imports `app.config.get_settings()` and `app.models`, pulls
+    URL from `backend/.env`, enables `compare_type` and `compare_server_default`.
+  - `backend/alembic/script.py.mako` — standard migration template.
+  - `backend/alembic/README.md` — commands, conventions, destructive-op warning.
+  - `backend/alembic/versions/20261121_0001_initial_schema.py` — creates `project`,
+    `supplier`, `document` with FK + index. `downgrade()` drops them (flagged destructive).
+- Updated `backend/app/config.py` to anchor `.env` lookup to `backend/` via an absolute path,
+  so Alembic finds it no matter where it's invoked from.
+- Updated `.env.example` to show the `postgresql+psycopg://` scheme (placeholders only).
+- Added to `backend/requirements.txt`: `sqlalchemy>=2.0,<3.0`, `alembic>=1.13,<2.0`,
+  `psycopg[binary]>=3.1,<4.0`.
+- Updated `docs/DATABASE.md` to mark `project`, `supplier`, `document` as ✅ implemented and
+  the other six entities as ⏳ still proposed.
+
+### Files changed
+- Added: `backend/app/db/{__init__,base,session}.py`,
+  `backend/app/models/{__init__,mixins,project,document,supplier}.py`,
+  `backend/alembic.ini`, `backend/alembic/env.py`, `backend/alembic/script.py.mako`,
+  `backend/alembic/README.md`,
+  `backend/alembic/versions/20261121_0001_initial_schema.py`.
+- Modified: `backend/requirements.txt`, `backend/app/config.py`, `.env.example`,
+  `docs/DATABASE.md`, `docs/DEVELOPMENT_LOG.md` (this entry).
+- Not touched: application code (frontend, `backend/app/main.py`), Git state, any existing
+  database or data.
+
+### Checks run
+- `python -m py_compile` on all 11 new/modified Python files → **OK** (all compile).
+- `psql` sanity queries via the bootstrap helper → server reachable, `procureai` created,
+  trivial `SELECT current_database(), current_user` succeeded.
+- **No pip install, no alembic upgrade, no pytest, no server start** — those are yours.
+
+### Still only plans (not implemented)
+- `boq_item`, `quote_item`, `item_match`, `anomaly_flag`, `compliance_check`, `review` —
+  future migrations, one per feature that needs them.
+- No API endpoint reads or writes the DB yet (health endpoint is unchanged).
+- No seed data, no CRUD helpers, no document-upload flow.
+
+### Next recommended task
+Install the new deps and apply the migration (commands below), then start the
+`POST /documents` upload endpoint that writes a `document` row with
+`parse_status='pending'`.
+
+---
+
+## 2026-11-21 — Frontend foundation scaffolded + VS Code tasks
+
+### Status
+🟡 **Foundation stage, both sides scaffolded.** Backend skeleton unchanged (health endpoint
+working). Frontend has a complete React + TypeScript + Vite + Tailwind v4 scaffold with a
+dashboard shell. **No code has been run** this turn — no `npm install`, no builds, no servers.
+
+### Completed
+- Wrote the full frontend scaffold under `frontend/`:
+  - Config: `package.json`, `tsconfig*.json`, `vite.config.ts` (React + Tailwind v4 + Vitest),
+    `eslint.config.js`, `.prettierrc.json`, `components.json`, `.gitignore`, `.env.example`,
+    `index.html`.
+  - Entry: `src/main.tsx` (React Router + TanStack Query providers), `src/App.tsx`,
+    `src/routes.tsx`, `src/index.css` (Tailwind v4 `@theme` tokens + dark-mode overrides),
+    `src/vite-env.d.ts`.
+  - Lib: `src/lib/utils.ts` (`cn`), `src/lib/api.ts` (typed fetch wrapper + `getHealth`).
+  - UI primitives (hand-written shadcn style): `components/ui/button.tsx`,
+    `components/ui/card.tsx`.
+  - Layout: `components/layout/AppShell.tsx`, `Sidebar.tsx`, `Topbar.tsx` (dark-mode toggle,
+    `HealthIndicator` chip).
+  - Common: `components/common/EmptyState.tsx`, `MetricCard.tsx` (honest "—" / "No data yet"),
+    `HealthIndicator.tsx` (TanStack Query, 15 s polling).
+  - Pages: `pages/Dashboard.tsx`, `Projects.tsx` (shared "Not implemented yet" stub),
+    `NotFound.tsx`.
+  - Tests + setup: `src/test/setup.ts`, `EmptyState.test.tsx`, `MetricCard.test.tsx`.
+  - `frontend/README.md` with setup / run / test instructions.
+- Added `.vscode/tasks.json`:
+  - `backend: dev (uvicorn)` — runs `${workspaceFolder}/backend/.venv/Scripts/python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` with `cwd = ${workspaceFolder}/backend`.
+  - `frontend: dev (vite)` — runs `npm run dev` (via `npm.cmd` on Windows) with
+    `cwd = ${workspaceFolder}/frontend`.
+  - `procureai: start dev (frontend + backend)` — compound, `dependsOrder: parallel`,
+    `group: build` with `isDefault: true` so **Ctrl+Shift+B** triggers it.
+  - Each dev task has its own dedicated terminal panel in a `procureai-dev` split group.
+- Docs updated: `README.md`, `docs/ARCHITECTURE.md` (frontend now partially implemented),
+  `docs/TESTING.md` (frontend commands added).
+- Context7 consulted for Tailwind v4 + Vite setup to use current `@tailwindcss/vite` plugin
+  and `@import "tailwindcss";` syntax instead of deprecated v3 directives.
+
+### Files changed
+- Added: ~25 files under `frontend/` and `.vscode/tasks.json`.
+- Modified: `README.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`,
+  `docs/DEVELOPMENT_LOG.md` (this entry). `CLAUDE.md` still carries the previous turn's
+  uncommitted "user manages runtime" edit.
+- Not deleted: `frontend/.gitkeep` left in place pending your approval (CLAUDE.md rule: don't
+  delete without asking).
+
+### Checks run
+- **None.** Per the "user manages runtime" rule, I did not run `npm install`, `npm run dev`,
+  `npm run build`, `npm run test`, uvicorn, pytest or any build/test command this turn. The
+  code has been authored and reviewed for correctness statically but has not been executed.
+
+### Still only plans (not implemented)
+- Document ingestion, item matching, anomaly detection, compliance checks — no code.
+- Database — no schema, no connection.
+- Frontend pages for Projects / Documents / Suppliers / Review — currently a shared "Not
+  implemented yet" stub.
+- Playwright end-to-end tests — not scaffolded.
+
+### Next recommended task
+After you run `npm install` in `frontend/` and verify the compound task starts both servers:
+start the first real backend+frontend feature pair — **`POST /documents` upload endpoint**
+plus a minimal `/documents` upload UI. The dashboard's "Documents uploaded" metric will then
+have a real value to render.
+
+---
+
 ## 2026-11-21 — Pushed to private GitHub + tightened permanent instructions
 
 ### Status

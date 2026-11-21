@@ -1,0 +1,15 @@
+line_no,item_description,specification_quoted,quantity,unit,unit_price_inr,discount_pct,tax_pct,freight_inr,lead_time_weeks,warranty_months,exclusions,source_ref,notes
+1,"Circuit breaker, MCCB, 100 Amp, 4 pole, 36kA breaking","100 A; 4-pole; 36 kA; thermal-magnetic",8,nos,10900.00,0,18,2200,8,36,"Excludes LED driver and electronics beyond 24 months",MPS/Q/2026/219 L1,Third wording variation for BOQ-001
+2,"MCCB 250 Amp 4P 36kA","250 A; 4-pole; 36 kA",4,nos,22100.00,0,18,0,8,36,"Excludes LED driver and electronics beyond 24 months",MPS/Q/2026/219 L2,
+3,"3-pole AC contactor, 65A, 230V coil","65 A AC-3; 3P; 230 V AC coil; 1NO+1NC",12,nos,2950.00,0,18,500,8,36,,MPS/Q/2026/219 L3,
+5,"TPN distribution board 12 way IP42","12-way TPN; 125 A copper bus; door interlock",6,nos,17500.00,0,18,1200,10,36,,MPS/Q/2026/219 L5,
+6,"XLPE armoured cable 4C x 70 mm2 aluminium","1.1 kV; 4C x 70 mm2 Al; XLPE SWA",500,metre,235.00,0,18,8000,9,12,"Installation at site not included",MPS/Q/2026/219 L6,
+7,"XLPE armoured cable 4C x 25 mm2 copper","1.1 kV; 4C x 25 mm2 Cu; XLPE SWA",650,metre,615.00,0,18,8000,9,12,"Installation at site not included",MPS/Q/2026/219 L7,
+8,"Control cable 7-core 1.5 mm2 Cu PVC","1.1 kV; 7C x 1.5 mm2 Cu; PVC",1200,metre,88.00,0,18,3000,8,36,,MPS/Q/2026/219 L8,
+9,"GI perforated tray 300 mm","300 mm wide x 50 mm deep; GI; 2 m",200,metre,580.00,0,18,2500,8,36,,MPS/Q/2026/219 L9,QTY MISMATCH — only 200 m offered vs 240 m requested
+10,"Copper earthing flat 25x3 mm","Bare Cu; 25 x 3 mm",180,metre,452.00,0,18,500,8,36,,MPS/Q/2026/219 L10,
+11,"LED high-bay luminaire 150 W, 5000K","150 W; 5000 K; 120 degree",45,nos,5900.00,0,18,2000,8,36,"Excludes LED driver and electronics beyond 24 months",MPS/Q/2026/219 L11,MISSING TECH SPEC — IP rating not stated in datasheets.json
+12,"LED exit sign 3 W, 3 hr backup","3 W LED; 3-hour backup; surface mount",20,nos,1950.00,0,18,500,8,36,"Excludes LED driver and electronics beyond 24 months",MPS/Q/2026/219 L12,
+13,"Capacitor bank 100 kVAr auto PFC","100 kVAr 415 V; auto PFC; no reactor",1,nos,215000.00,0,18,6000,12,36,"Reactor (detuning) not included; exclusive of civil works",MPS/Q/2026/219 L13,DELIBERATE LOW PRICE — spec deviation (no detuning reactor)
+14,"Power analyser 3-phase Modbus","3-phase; V/I/P/Q/PF; RS-485 Modbus",2,nos,16500.00,0,18,500,8,36,,MPS/Q/2026/219 L14,THD measurement not stated
+15,"Push button station 2-way IP54","IP54; 2-button; emergency mushroom",6,nos,2850.00,0,18,500,8,36,,MPS/Q/2026/219 L15,COMPLIANCE GAP — IP54 offered but BOQ requires IP65

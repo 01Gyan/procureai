@@ -1,0 +1,71 @@
+{
+  "synthetic": true,
+  "label": "SYNTHETIC — EVALUATION DATA, NOT TRAINING DATA",
+  "notes": "Hand-labelled BOQ <-> supplier-quote pairs used to evaluate ProcureAI's matching module. 'positive' pairs ARE correct matches; 'negative' pairs look similar but should NOT be matched (SpecCheck should reject them). Kept in /evaluation to prevent accidental use as training data.",
+  "schema": {
+    "boq_line_no":   "integer from source/boq.csv",
+    "supplier":      "VOLTEQ | NORTHSTAR | MERIDIAN",
+    "quote_line_no": "integer from the matching source/quotation_<supplier>.csv",
+    "label":         "positive | negative",
+    "reason":        "short human-readable explanation"
+  },
+  "pairs": [
+    {"boq_line_no": 1, "supplier": "VOLTEQ",    "quote_line_no": 1,  "label": "positive", "reason": "MCCB 100A 4P 36kA — equivalent despite different wording."},
+    {"boq_line_no": 1, "supplier": "NORTHSTAR", "quote_line_no": 1,  "label": "positive", "reason": "MCCB 100A 4P 36kA — equivalent despite different wording."},
+    {"boq_line_no": 1, "supplier": "MERIDIAN",  "quote_line_no": 1,  "label": "positive", "reason": "MCCB 100A 4P 36kA — third wording variant, still equivalent."},
+
+    {"boq_line_no": 2, "supplier": "VOLTEQ",    "quote_line_no": 2,  "label": "negative", "reason": "Volteq offered 3-pole; BOQ requires 4-pole. Matcher may suggest, SpecCheck must reject on poles."},
+    {"boq_line_no": 2, "supplier": "NORTHSTAR", "quote_line_no": 2,  "label": "positive", "reason": "MCCB 250A 4P 36kA — matches BOQ."},
+    {"boq_line_no": 2, "supplier": "MERIDIAN",  "quote_line_no": 2,  "label": "positive", "reason": "MCCB 250A 4P 36kA — matches BOQ."},
+
+    {"boq_line_no": 3, "supplier": "VOLTEQ",    "quote_line_no": 3,  "label": "positive", "reason": "Contactor 65A 3P 230V — exact match."},
+    {"boq_line_no": 3, "supplier": "NORTHSTAR", "quote_line_no": 3,  "label": "positive", "reason": "Contactor 65A 3P 230V — exact match."},
+    {"boq_line_no": 3, "supplier": "MERIDIAN",  "quote_line_no": 3,  "label": "positive", "reason": "Contactor 65A 3P 230V — exact match."},
+
+    {"boq_line_no": 4, "supplier": "VOLTEQ",    "quote_line_no": 4,  "label": "positive", "reason": "ACB 1600A 4P 50kA — matches."},
+    {"boq_line_no": 4, "supplier": "NORTHSTAR", "quote_line_no": 4,  "label": "positive", "reason": "ACB 1600A 4P 50kA — matches."},
+
+    {"boq_line_no": 5, "supplier": "VOLTEQ",    "quote_line_no": 5,  "label": "positive", "reason": "12-way TPN DB IP42 — matches."},
+    {"boq_line_no": 5, "supplier": "NORTHSTAR", "quote_line_no": 5,  "label": "positive", "reason": "12-way TPN DB IP42 — matches."},
+    {"boq_line_no": 5, "supplier": "MERIDIAN",  "quote_line_no": 5,  "label": "positive", "reason": "12-way TPN DB IP42 — matches."},
+
+    {"boq_line_no": 6, "supplier": "VOLTEQ",    "quote_line_no": 6,  "label": "positive", "reason": "4C x 70 mm2 Al XLPE armoured — matches; price flagged separately as outlier."},
+    {"boq_line_no": 6, "supplier": "NORTHSTAR", "quote_line_no": 6,  "label": "positive", "reason": "Same cable; unit is 'coil' of 500 m — matcher should surface, unit normaliser must handle."},
+    {"boq_line_no": 6, "supplier": "MERIDIAN",  "quote_line_no": 6,  "label": "positive", "reason": "4C x 70 mm2 Al XLPE armoured — matches."},
+
+    {"boq_line_no": 7, "supplier": "VOLTEQ",    "quote_line_no": 7,  "label": "positive", "reason": "4C x 25 mm2 Cu XLPE armoured — matches."},
+    {"boq_line_no": 7, "supplier": "NORTHSTAR", "quote_line_no": 7,  "label": "positive", "reason": "4C x 25 mm2 Cu XLPE armoured — matches."},
+    {"boq_line_no": 7, "supplier": "MERIDIAN",  "quote_line_no": 7,  "label": "positive", "reason": "4C x 25 mm2 Cu XLPE armoured — matches."},
+
+    {"boq_line_no": 8, "supplier": "VOLTEQ",    "quote_line_no": 8,  "label": "positive", "reason": "7C x 1.5 mm2 Cu control cable — matches."},
+    {"boq_line_no": 8, "supplier": "NORTHSTAR", "quote_line_no": 8,  "label": "positive", "reason": "7C x 1.5 mm2 Cu control cable — matches."},
+    {"boq_line_no": 8, "supplier": "MERIDIAN",  "quote_line_no": 8,  "label": "positive", "reason": "7C x 1.5 mm2 Cu control cable — matches."},
+
+    {"boq_line_no": 9, "supplier": "VOLTEQ",    "quote_line_no": 9,  "label": "positive", "reason": "Perforated cable tray 300 mm GI — matches."},
+    {"boq_line_no": 9, "supplier": "NORTHSTAR", "quote_line_no": 9,  "label": "positive", "reason": "Perforated cable tray 300 mm GI — matches."},
+    {"boq_line_no": 9, "supplier": "MERIDIAN",  "quote_line_no": 9,  "label": "positive", "reason": "Perforated cable tray 300 mm GI — matches; quantity short of BOQ (200 vs 240 m)."},
+
+    {"boq_line_no": 10, "supplier": "VOLTEQ",    "quote_line_no": 10, "label": "positive", "reason": "Copper earth strip 25x3 mm — matches."},
+    {"boq_line_no": 10, "supplier": "NORTHSTAR", "quote_line_no": 10, "label": "positive", "reason": "Copper earth strip 25x3 mm — matches."},
+    {"boq_line_no": 10, "supplier": "MERIDIAN",  "quote_line_no": 10, "label": "positive", "reason": "Copper earth strip 25x3 mm — matches."},
+
+    {"boq_line_no": 11, "supplier": "VOLTEQ",    "quote_line_no": 11, "label": "positive", "reason": "LED high-bay 150 W IP65 — matches."},
+    {"boq_line_no": 11, "supplier": "NORTHSTAR", "quote_line_no": 11, "label": "positive", "reason": "LED high-bay 150 W IP65 — matches; beam angle slightly different."},
+    {"boq_line_no": 11, "supplier": "MERIDIAN",  "quote_line_no": 11, "label": "positive", "reason": "LED high-bay 150 W — matches; IP rating not stated, SpecCheck must record 'unknown'."},
+
+    {"boq_line_no": 12, "supplier": "VOLTEQ",    "quote_line_no": 12, "label": "positive", "reason": "LED exit sign 3 W 3-hr backup — matches."},
+    {"boq_line_no": 12, "supplier": "NORTHSTAR", "quote_line_no": 12, "label": "positive", "reason": "LED exit sign 3 W 3-hr backup — matches."},
+    {"boq_line_no": 12, "supplier": "MERIDIAN",  "quote_line_no": 12, "label": "positive", "reason": "LED exit sign 3 W 3-hr backup — matches."},
+
+    {"boq_line_no": 13, "supplier": "VOLTEQ",    "quote_line_no": 13, "label": "positive", "reason": "100 kVAr detuned PFC panel — matches."},
+    {"boq_line_no": 13, "supplier": "NORTHSTAR", "quote_line_no": 13, "label": "positive", "reason": "100 kVAr detuned PFC panel — matches."},
+    {"boq_line_no": 13, "supplier": "MERIDIAN",  "quote_line_no": 13, "label": "negative", "reason": "Meridian offered non-detuned capacitor bank — spec deviation (reactor missing). Matcher may suggest, SpecCheck must flag as non_compliant. Also low-price outlier."},
+
+    {"boq_line_no": 14, "supplier": "VOLTEQ",    "quote_line_no": 14, "label": "positive", "reason": "Multi-function power analyser — matches."},
+    {"boq_line_no": 14, "supplier": "NORTHSTAR", "quote_line_no": 14, "label": "positive", "reason": "Multi-function power analyser — matches."},
+    {"boq_line_no": 14, "supplier": "MERIDIAN",  "quote_line_no": 14, "label": "positive", "reason": "Power analyser — THD measurement not confirmed; SpecCheck should flag."},
+
+    {"boq_line_no": 15, "supplier": "VOLTEQ",    "quote_line_no": 15, "label": "positive", "reason": "Push-button station IP65 — matches."},
+    {"boq_line_no": 15, "supplier": "MERIDIAN",  "quote_line_no": 15, "label": "positive", "reason": "Push-button station — matches; IP54 offered against IP65 requirement, SpecCheck must flag non_compliant."}
+  ]
+}

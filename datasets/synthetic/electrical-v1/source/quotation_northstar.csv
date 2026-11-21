@@ -1,0 +1,15 @@
+line_no,item_description,specification_quoted,quantity,unit,unit_price_inr,discount_pct,tax_pct,freight_inr,lead_time_weeks,warranty_months,exclusions,source_ref,notes
+1,"MCCB 100A 4P 36 kA","100 A; 4P; Icu 36 kA; thermal-magnetic",8,nos,11800.00,3,18,1800,6,18,,NSE-QT-2026-311 L1,Different wording for BOQ-001
+2,"MCCB 250A 4P 36 kA","250 A; 4P; Icu 36 kA; adjustable thermal",4,nos,24800.00,3,18,0,6,18,,NSE-QT-2026-311 L2,
+3,"Contactor 65 A 3-pole 230 V coil","AC-3 65 A; 3P; 230 V AC coil; 1NO+1NC",12,nos,3050.00,0,18,500,5,18,,NSE-QT-2026-311 L3,
+4,"ACB 1600 A 4P 50 kA","1600 A; 4P; Icu 50 kA; electronic trip",1,nos,178000.00,0,18,4000,10,24,,NSE-QT-2026-311 L4,
+5,"12-way TPN DB IP42 copper busbar","12-way TPN; copper 125 A; door interlock",6,nos,17900.00,3,18,1200,7,18,,NSE-QT-2026-311 L5,
+6,"4C x 70 mm2 Al XLPE armoured cable","1.1 kV; 4C x 70 mm2 Al; XLPE; SWA",1,coil,118000.00,0,18,7500,7,12,"Testing & commissioning excluded",NSE-QT-2026-311 L6,UNIT MISMATCH — 1 coil = 500 m (per supplier datasheet)
+7,"4C x 25 mm2 Cu XLPE armoured cable","1.1 kV; 4C x 25 mm2 Cu; XLPE; SWA",650,metre,640.00,0,18,7500,7,12,"Testing & commissioning excluded",NSE-QT-2026-311 L7,
+8,"7C x 1.5 mm2 Cu PVC control cable","1.1 kV; 7C x 1.5 mm2 Cu; PVC unarmoured",1200,metre,92.00,0,18,3000,6,12,,NSE-QT-2026-311 L8,
+9,"Perforated cable tray 300 mm GI","300 x 50 mm; GI; 2 m length",240,metre,595.00,0,18,2500,7,18,,NSE-QT-2026-311 L9,
+10,"Copper earth strip 25 x 3 mm","Bare Cu; 25 mm x 3 mm",180,metre,465.00,0,18,500,5,18,,NSE-QT-2026-311 L10,
+11,"LED high-bay 150 W IP65 5000K","150 W; 5000 K; IP65; 110 degree beam",45,nos,6450.00,5,18,2000,6,24,,NSE-QT-2026-311 L11,
+12,"LED exit sign 3 W battery backup","3 W LED; 3-hour backup; surface mount",20,nos,2050.00,0,18,500,5,18,,NSE-QT-2026-311 L12,
+13,"PFC capacitor bank 100 kVAr detuned","100 kVAr 415 V; 7% detuned; 8 steps",1,nos,480000.00,0,18,6000,12,24,,NSE-QT-2026-311 L13,
+14,"Multi-function power meter 3-phase","3-phase; V/I/P/Q/PF/THD; RS-485 Modbus",2,nos,17800.00,0,18,500,6,18,,NSE-QT-2026-311 L14,

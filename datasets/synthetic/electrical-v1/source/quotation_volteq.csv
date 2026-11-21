@@ -1,0 +1,16 @@
+line_no,item_description,specification_quoted,quantity,unit,unit_price_inr,discount_pct,tax_pct,freight_inr,lead_time_weeks,warranty_months,exclusions,source_ref,notes
+1,"Molded Case Circuit Breaker 100A 4-Pole Icu 36kA","100 A; 4-pole; Icu = 36 kA at 415 V AC; thermal-magnetic release",8,nos,12500.00,5,18,2000,4,24,,VOLTEQ-Q-2026-087 L1,Alternative wording of BOQ-001
+2,"MCCB 250A 3-Pole 36kA","250 A; 3-pole only; Icu = 36 kA at 415 V AC","4",nos,22500.00,5,18,0,4,24,"Fourth pole not supplied",VOLTEQ-Q-2026-087 L2,3-pole offered instead of 4-pole
+3,"Contactor 65A 3-pole 230V AC coil","AC-3 65 A; 3-pole; coil 230 V AC; 1NO+1NC auxiliary",12,nos,3200.00,5,18,500,3,24,,VOLTEQ-Q-2026-087 L3,
+4,"ACB 1600A 4P with electronic LSIG trip","1600 A; 4-pole; Icu 50 kA; LSIG electronic trip; fixed",1,nos,185000.00,0,18,4500,8,36,,VOLTEQ-Q-2026-087 L4,
+5,"12-way TPN Distribution Board IP42","12-way TPN; 125 A copper busbar; door interlocked",6,nos,18500.00,5,18,1200,5,24,,VOLTEQ-Q-2026-087 L5,
+6,"4C x 70 sq mm XLPE Al armoured cable","1.1 kV; 4C x 70 mm2 Al; XLPE; SWA",500,metre,450.00,0,18,8000,6,12,"Glands, lugs, laying and termination excluded",VOLTEQ-Q-2026-087 L6,DELIBERATE HIGH PRICE for anomaly test
+7,"4C x 25 sq mm XLPE Cu armoured cable","1.1 kV; 4C x 25 mm2 Cu; XLPE; SWA",650,metre,620.00,0,18,8000,6,12,"Glands, lugs, laying and termination excluded",VOLTEQ-Q-2026-087 L7,
+8,"7C x 1.5 sq mm control cable copper","1.1 kV; 7C x 1.5 mm2 Cu; PVC; unarmoured",1200,metre,95.00,0,18,3000,5,12,,VOLTEQ-Q-2026-087 L8,
+9,"Perforated cable tray 300 mm hot-dip GI","300 x 50 mm; hot-dip GI; 2 m length",240,metre,620.00,0,18,2500,5,24,"Supports and brackets quoted separately",VOLTEQ-Q-2026-087 L9,
+10,"Electrolytic copper earth strip 25 x 3 mm","Bare Cu; 25 mm x 3 mm",180,metre,480.00,0,18,500,4,24,,VOLTEQ-Q-2026-087 L10,
+11,"LED high-bay 150 W IP65 5000 K","150 W LED; 5000 K; IP65; PC cover; 120 degree beam",45,nos,6800.00,10,18,2000,5,36,,VOLTEQ-Q-2026-087 L11,
+12,"LED exit sign 3 W with 3-hour backup","3 W LED; 3-hour self-test battery; surface mount",20,nos,2200.00,5,18,500,4,24,,VOLTEQ-Q-2026-087 L12,
+13,"Automatic PFC panel 100 kVAr 7% detuned","100 kVAr at 415 V; detuned 7% reactor; 8 stages",1,nos,520000.00,5,18,6000,10,24,,VOLTEQ-Q-2026-087 L13,
+14,"Multi-function digital power analyser","3-phase; V/I/P/Q/PF/THD; RS-485 Modbus RTU; CT 5 A",2,nos,18500.00,0,18,500,5,24,,VOLTEQ-Q-2026-087 L14,
+15,"Weatherproof 2-way push-button station IP65","IP65; 2-button start/stop; 1 emergency mushroom",6,nos,3400.00,5,18,500,3,24,,VOLTEQ-Q-2026-087 L15,

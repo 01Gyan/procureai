@@ -51,7 +51,13 @@ dist-ssr/
 /blob-report/
 
 # ---------- IDE / editors ----------
+# .vscode/
+# .idea/
+# VS Code: share project tasks, exclude personal settings
 .vscode/
+!.vscode/
+.vscode/*
+!.vscode/tasks.json
 .idea/
 *.swp
 *.swo

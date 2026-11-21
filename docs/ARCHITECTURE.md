@@ -31,14 +31,21 @@ All boxes above are **[NOT IMPLEMENTED]**.
 
 ---
 
-## 2. Frontend (planned) — [NOT IMPLEMENTED]
+## 2. Frontend — [PARTIALLY IMPLEMENTED: dashboard shell only]
 
-- **Stack:** React + TypeScript, built with Vite, styled with Tailwind CSS, components from
-  shadcn/ui.
-- **Responsibilities:** document upload, offer-comparison views, surfacing flags/risks with
-  their evidence, and the human review/approval workflow.
+- **Stack:** React 19 + TypeScript, built with Vite 6, styled with **Tailwind CSS v4**
+  (`@tailwindcss/vite` plugin, no PostCSS), hand-written shadcn/ui-style primitives (`Button`,
+  `Card`) with `components.json` ready for future `npx shadcn@latest add …` calls. Routing with
+  **React Router v7**; data fetching via **TanStack Query v5**; icons from **lucide-react**.
+- **Implemented today:** app shell (sidebar + topbar + content outlet); dashboard page with
+  real empty-state metric tiles and a live backend-health chip calling `GET /health`; dark-mode
+  toggle persisted in `localStorage`; Vitest tests for `EmptyState` and `MetricCard`.
+- **Responsibilities (planned):** document upload, offer-comparison views, surfacing
+  flags/risks with their evidence, and the human review/approval workflow — all currently
+  stubbed as "Not implemented yet" pages.
 - **Principle:** the UI must always show *why* — every flag or recommendation links to the
-  source evidence. The UI never presents an automatic approval.
+  source evidence. The UI never presents an automatic approval; `MetricCard` renders "—" +
+  "No data yet" instead of a fabricated number.
 
 ## 3. Backend (planned) — [NOT IMPLEMENTED]
 

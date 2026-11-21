@@ -19,7 +19,15 @@
 ```powershell
 # Backend tests — from backend/, after creating the venv and installing requirements.
 .\.venv\Scripts\python.exe -m pytest
+
+# Frontend tests — from frontend/, AFTER `npm install` (not run yet).
+# Vitest config lives in vite.config.ts; test files are *.test.tsx next to components.
+npm run test          # single run
+npm run test:watch    # watch mode
 ```
+
+Frontend tests currently present: `src/components/common/EmptyState.test.tsx`,
+`src/components/common/MetricCard.test.tsx`.
 
 ---
 

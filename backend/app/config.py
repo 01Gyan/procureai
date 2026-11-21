@@ -7,18 +7,26 @@ and fill in values as real services are added.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Anchor the .env lookup to backend/, so it works whether the process was started
+# from backend/, from the repo root, or via Alembic's own entry point.
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+_ENV_FILE = _BACKEND_DIR / ".env"
 
 
 class Settings(BaseSettings):
     """Typed application settings read from the environment.
 
     Only non-secret, safe defaults live here. Anything sensitive (database URLs, keys)
-    must come from the environment / ``.env`` and is intentionally left empty by default.
+    must come from the environment / ``backend/.env`` and is intentionally left empty by
+    default.
     """
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -28,7 +36,8 @@ class Settings(BaseSettings):
     app_host: str = "127.0.0.1"
     app_port: int = 8000
 
-    # Database (planned — not yet used by any code). Empty until configured.
+    # Database. Empty by default; set via DATABASE_URL in backend/.env.
+    # Expected format: postgresql+psycopg://user:password@host:port/dbname
     database_url: str = ""
 
 

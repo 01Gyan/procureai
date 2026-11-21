@@ -1,0 +1,226 @@
+@import "tailwindcss";
+
+/* Dark-mode variant — toggle by adding/removing the `dark` class on <html>. */
+@custom-variant dark (&:is(.dark *));
+
+/*
+  ProcureAI 2.0 — editorial-industrial design system.
+
+  Reference tone: a consultancy monograph meets an engineering spec sheet.
+  Ivory paper, charcoal setting, hairline rules, a single restrained copper
+  accent used only for human-review marks, evidence links and the active
+  element. No gradients, no glassmorphism, no shadows, no oversized tiles.
+
+  Tokens are grouped into:
+    - typography stacks
+    - editorial palette (paper / ink / rule / accent / flag)
+    - shadcn-compatible aliases so existing components inherit the new look
+      without a structural rewrite
+*/
+
+@theme {
+  /* Typography stacks */
+  --font-sans:
+    "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-serif:
+    "Fraunces", ui-serif, Georgia, "Times New Roman", serif;
+  --font-mono:
+    "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  /* Editorial palette — light paper */
+  --surface-paper: #f4efe5;
+  --surface-panel: #faf6ec;
+  --surface-sunk:  #ece5d4;
+  --ink-900: #1b1a17;
+  --ink-600: #4f4a42;
+  --ink-400: #70685a;
+  --rule:    #d8d2c4;
+
+  /* Burnt copper accent. Used sparingly — evidence anchors, human-review
+     call-to-action, selected states, focus ring. Never for decoration. */
+  --accent:          #b35a1e;
+  --accent-contrast: #fdf9ef;
+
+  /* Procurement flag palette — muted, print-safe, always 4.5:1 on paper. */
+  --flag-review:  #8f6a1f;
+  --flag-risk:    #8c2e20;
+  --flag-ok:      #3f5329;
+  --flag-unknown: #70685a;
+
+  /* Shadcn-compatible aliases — existing components inherit the new look. */
+  --color-background: var(--surface-paper);
+  --color-foreground: var(--ink-900);
+  --color-card: var(--surface-panel);
+  --color-card-foreground: var(--ink-900);
+  --color-popover: var(--surface-panel);
+  --color-popover-foreground: var(--ink-900);
+  --color-border: var(--rule);
+  --color-input: var(--rule);
+  --color-ring: var(--accent);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-contrast);
+  --color-secondary: var(--surface-sunk);
+  --color-secondary-foreground: var(--ink-900);
+  --color-muted: var(--surface-sunk);
+  --color-muted-foreground: var(--ink-600);
+  --color-accent: var(--surface-sunk);
+  --color-accent-foreground: var(--ink-900);
+  --color-destructive: var(--flag-risk);
+  --color-destructive-foreground: var(--accent-contrast);
+  --color-success: var(--flag-ok);
+  --color-warning: var(--flag-review);
+
+  /* 2px max corner radius anywhere. */
+  --radius-lg: 2px;
+  --radius-md: 2px;
+  --radius-sm: 2px;
+}
+
+/* Dark mode — inverted paper stock (bitumen on vellum). */
+.dark {
+  --surface-paper: #161412;
+  --surface-panel: #1e1b18;
+  --surface-sunk:  #231f1b;
+  --ink-900: #ede7da;
+  --ink-600: #a89f8f;
+  --ink-400: #857d6e;
+  --rule:    #2e2925;
+
+  /* Copper is brightened in dark mode to maintain AA contrast on bitumen. */
+  --accent:          #d97a3a;
+  --accent-contrast: #161412;
+
+  --flag-review:  #d3a449;
+  --flag-risk:    #c77564;
+  --flag-ok:      #7a985a;
+  --flag-unknown: #a89f8f;
+}
+
+/* ---------- Base elements ---------- */
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+html {
+  color-scheme: light dark;
+}
+
+body {
+  background-color: var(--surface-paper);
+  color: var(--ink-900);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  /* IBM Plex Sans stylistic alternates: more open "a", single-storey "g". */
+  font-feature-settings: "cv11", "ss01";
+  text-rendering: optimizeLegibility;
+}
+
+/* Tabular, lining figures everywhere numerics appear — essential for
+   BidLevel, SpecCheck and any data table comparing values across rows. */
+table,
+.numeric,
+[data-numeric] {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  color: var(--ink-900);
+  letter-spacing: -0.01em;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 0;
+}
+
+::selection {
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* 2px copper focus outline on every interactive element. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Reduced-motion: no transitions beyond colour changes. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------- Print stylesheet ---------- */
+
+/* Dashboards, BidLevel, SpecCheck, RiskGraph and DecisionTrace must print
+   cleanly to A4. Hide app chrome, force paper white, preserve hairlines. */
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  :root {
+    --surface-paper: #ffffff;
+    --surface-panel: #ffffff;
+    --surface-sunk:  #ffffff;
+    --ink-900: #000000;
+    --ink-600: #333333;
+    --ink-400: #555555;
+    --rule:    #999999;
+    --accent:  #000000;
+  }
+
+  /* Hide app chrome and interactive-only widgets. */
+  aside,
+  nav,
+  button,
+  [data-no-print] {
+    display: none !important;
+  }
+
+  main {
+    padding: 0 !important;
+  }
+
+  a {
+    color: #000000 !important;
+    text-decoration: underline;
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+
+  tr,
+  .panel,
+  section {
+    break-inside: avoid;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+}

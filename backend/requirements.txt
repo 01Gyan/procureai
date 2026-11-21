@@ -3,9 +3,18 @@
 # added later, as those features are built and approved.
 
 fastapi>=0.115,<1.0
+python-multipart>=0.0.9,<1.0   # Required by FastAPI for multipart/form-data uploads (POST /documents)
 uvicorn[standard]>=0.30,<1.0
 pydantic>=2.7,<3.0
 pydantic-settings>=2.3,<3.0
+
+# --- Database ---
+sqlalchemy>=2.0,<3.0
+alembic>=1.13,<2.0
+psycopg[binary]>=3.1,<4.0   # PostgreSQL driver (psycopg 3); matches postgresql+psycopg URL
+
+# --- Document ingestion ---
+PyMuPDF>=1.24,<2.0          # PDF text + table extraction; import as `pymupdf` (modern) or `fitz` (deprecated)
 
 # --- Development / testing ---
 pytest>=8.0,<9.0

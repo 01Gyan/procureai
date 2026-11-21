@@ -16,15 +16,25 @@ with traceable evidence.
 
 ## Status
 
-🟡 **Project setup — foundation stage (backend skeleton working).**
+🟡 **Project setup — foundation stage (backend + frontend + database).**
 
-This repository contains the project scaffolding, documentation, and a **minimal FastAPI backend
-skeleton** with a single `GET /health` endpoint and environment-based configuration. Backend
-dependencies are installed in `backend/.venv/`; `pytest` passes and the dev server returns
-`{"status":"ok"}` on `/health`. There are still **no application features** — no document
-ingestion, matching, anomaly detection, compliance checks, frontend screens, database
-connection or ML models. Everything described under "Planned features" below is **planned,
-not implemented**.
+This repository contains the project scaffolding, documentation, a **minimal FastAPI backend
+skeleton** (`GET /health`, Pydantic settings), a **React + TypeScript + Vite + Tailwind v4
+frontend scaffold** (dashboard shell, dark-mode toggle, live backend-health indicator), and
+a **PostgreSQL 18 database** (`procureai`) wired in via **SQLAlchemy 2 + psycopg 3 + Alembic**
+with the first migration (`project`, `supplier`, `document` tables) ready to apply. Frontend
+pages beyond the dashboard shell are stubs that render "Not implemented yet" rather than
+fabricated data.
+
+Dependency installation status: backend deps are installed in `backend/.venv/` **except for
+the three new database packages** (SQLAlchemy, Alembic, psycopg) added to
+`backend/requirements.txt` this turn — run `pip install -r backend/requirements.txt` to
+pick them up. Frontend deps are not installed yet (`npm install` inside `frontend/`).
+
+There are still **no application features** — no document ingestion, matching, anomaly
+detection, compliance checks, API endpoints that read/write the DB, or ML models. The
+database schema exists but no row has been written yet. Everything described under "Planned
+features" below is **planned, not implemented**.
 
 **Repository:** version-controlled with Git and hosted in a **private GitHub repository**.
 Clone, read and push access is managed on GitHub; do not commit `.env` files or any secrets.
@@ -88,8 +98,9 @@ the code or configuration depends on it being called `procureAI`.
 
 ```
 <project-root>/
-├── frontend/                 # React + TypeScript + Vite app (not yet created)
+├── frontend/                 # React + TS + Vite + Tailwind v4 scaffold (dashboard shell only)
 ├── backend/                  # FastAPI skeleton: app/ (main, config), tests/, requirements.txt
+├── .vscode/tasks.json        # Ctrl+Shift+B → start backend + frontend dev servers in parallel
 ├── ml/
 │   ├── matching/             # Item-match suggestions (TF-IDF / cosine)
 │   ├── anomaly_detection/    # Price-anomaly flags (Isolation Forest)
@@ -114,9 +125,14 @@ application code.
 > The steps below describe the *intended* setup and will be filled in as each component is
 > built.
 
-- **Frontend** — (planned) Node.js + npm, Vite dev server. _Commands TBD._
+- **Frontend** — scaffold exists at [frontend/](frontend/README.md); run `npm install` inside
+  `frontend/` and then `npm run dev` (or use the VS Code compound task below). Dependencies
+  are **not** installed yet.
 - **Backend** — skeleton exists; see [backend/README.md](backend/README.md) for how to create a
-  virtual environment, install dependencies and run the dev server. _(Nothing is installed yet.)_
+  virtual environment, install dependencies and run the dev server. Backend deps are already
+  installed in `backend/.venv/`.
+- **VS Code compound task** — press **Ctrl+Shift+B** to start the backend (uvicorn) and
+  frontend (vite) dev servers in parallel, each in its own labelled terminal panel.
 - **Database** — (planned) PostgreSQL / Supabase. _Connection and migrations TBD._
 - **Environment variables** — copy `.env.example` to `.env` and fill in values once services
   exist. Never commit `.env`.
@@ -140,9 +156,12 @@ See [docs/TESTING.md](docs/TESTING.md) for the planned vs. working test commands
 
 ## Documentation
 
+- [docs/ROADMAP.md](docs/ROADMAP.md) — fixed deadlines (30 Nov / 5 Dec 2026), day-by-day
+  schedule, and verified-vs-planned status.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — planned architecture (decisions marked
   unimplemented).
-- [docs/DATABASE.md](docs/DATABASE.md) — proposed data model (not implemented).
+- [docs/DATABASE.md](docs/DATABASE.md) — data model (core 3 tables implemented; 6 still
+  proposed).
 - [docs/API.md](docs/API.md) — proposed API areas (not implemented).
 - [docs/TESTING.md](docs/TESTING.md) — testing strategy and commands.
 - [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md) — current status and next task.

@@ -1,0 +1,24 @@
+{
+  "synthetic": true,
+  "label": "SYNTHETIC — NOT REAL PROCUREMENT DATA",
+  "dataset_version": "electrical-v1",
+  "generated_on": "2026-11-21",
+  "project": {
+    "code": "PROJ-SYN-001",
+    "name": "Block B Industrial Fit-out — LT switchgear & cabling (SYNTHETIC)",
+    "scope_summary": "Supply of LT switchgear, power & control cabling, lighting, earthing and auxiliaries for a mid-size industrial block. Illustrative scope — all values and vendors are fictional.",
+    "currency": "INR",
+    "voltage_system": "415 V, 3-phase, 4-wire",
+    "tender_issued": "2026-11-05",
+    "quotation_deadline": "2026-11-25",
+    "document_refs": {
+      "boq": "BOQ-BLK-B-rev2",
+      "rfq": "RFQ-SYN-001-rev1"
+    },
+    "suppliers_invited": [
+      {"code": "VOLTEQ",    "name": "Volteq Switchgear Pvt. Ltd. (SYNTHETIC)",   "quotation_ref": "VOLTEQ-Q-2026-087"},
+      {"code": "NORTHSTAR", "name": "Northstar Electricals LLC (SYNTHETIC)",      "quotation_ref": "NSE-QT-2026-311"},
+      {"code": "MERIDIAN",  "name": "Meridian Power Systems (SYNTHETIC)",         "quotation_ref": "MPS/Q/2026/219"}
+    ]
+  }
+}

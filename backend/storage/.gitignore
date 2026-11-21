@@ -1,0 +1,3 @@
+# Keep the directory in version control, but ignore every file inside it.
+*
+!.gitignore
