@@ -1,0 +1,12 @@
+# ProcureAI 2.0 backend dependencies (skeleton stage).
+# Only what the current minimal app needs. Data-processing / DB / ML libraries will be
+# added later, as those features are built and approved.
+
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+pydantic>=2.7,<3.0
+pydantic-settings>=2.3,<3.0
+
+# --- Development / testing ---
+pytest>=8.0,<9.0
+httpx>=0.27,<1.0   # required by fastapi.testclient / Starlette TestClient

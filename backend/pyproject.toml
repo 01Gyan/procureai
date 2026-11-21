@@ -1,0 +1,7 @@
+# Backend project configuration (skeleton stage).
+# Currently used only to configure pytest so the `app` package is importable when
+# running tests from the backend/ directory.
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
