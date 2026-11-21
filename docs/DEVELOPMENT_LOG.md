@@ -5,6 +5,42 @@ Most recent entry first.
 
 ---
 
+## 2026-11-21 — Pushed to private GitHub + tightened permanent instructions
+
+### Status
+🟢 **Scaffold is on GitHub.** `origin` remote is configured to the private GitHub repository,
+and the user reports a successful push of `master`. Working tree clean.
+
+### Completed
+- Configured git remote `origin` → private GitHub repo.
+- Pushed branch `master` (commits `6df69f3`, `1f80da0`) to GitHub (per user confirmation).
+- Reviewed `CLAUDE.md`, `README.md`, `docs/DEVELOPMENT_LOG.md`; identified gaps vs. permanent
+  policies (Context7 usage, tests-before-completion, secrets with a live remote).
+- Updated `CLAUDE.md` to enforce: minimal scanning, reuse over duplication, Context7 for
+  library docs, running tests before reporting completion, accurate README, no unnecessary
+  installs, no secrets committed (incl. `git diff --cached` pre-commit check).
+- Added a one-line "Repository: private GitHub" note to `README.md`.
+
+### Files changed
+- Modified: `CLAUDE.md`, `README.md`, `docs/DEVELOPMENT_LOG.md` (this entry).
+- No application code touched. No packages installed.
+
+### Checks run
+- `git status` → clean before the edits.
+- `git remote -v` → `origin` points to the private GitHub repo.
+- No automated tests were run (documentation-only change).
+
+### Still only plans (not implemented)
+- Everything under `frontend/`, document ingestion, database, matching, anomaly detection,
+  compliance checks, review workflow — unchanged from previous entry.
+
+### Next recommended task
+Start the first real backend feature: **`POST /documents` upload endpoint** that accepts a
+file, saves it to a git-ignored `storage/` directory, and returns a stub record with
+`parse_status = "pending"`. Database integration to follow.
+
+---
+
 ## 2026-11-21 — First git commit of the scaffold
 
 ### Status

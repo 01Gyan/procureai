@@ -26,6 +26,9 @@ ingestion, matching, anomaly detection, compliance checks, frontend screens, dat
 connection or ML models. Everything described under "Planned features" below is **planned,
 not implemented**.
 
+**Repository:** version-controlled with Git and hosted in a **private GitHub repository**.
+Clone, read and push access is managed on GitHub; do not commit `.env` files or any secrets.
+
 See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md) for the latest progress and the next
 recommended task.
 
