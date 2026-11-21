@@ -9,11 +9,11 @@ Most recent entry first.
 
 ### Status
 🟢 **Scaffold is on GitHub.** `origin` remote is configured to the private GitHub repository,
-and the user reports a successful push of `master`. Working tree clean.
+and the user reports a successful push of `main`. Working tree clean.
 
 ### Completed
 - Configured git remote `origin` → private GitHub repo.
-- Pushed branch `master` (commits `6df69f3`, `1f80da0`) to GitHub (per user confirmation).
+- Pushed branch `main` (commits `6df69f3`, `1f80da0`) to GitHub (per user confirmation).
 - Reviewed `CLAUDE.md`, `README.md`, `docs/DEVELOPMENT_LOG.md`; identified gaps vs. permanent
   policies (Context7 usage, tests-before-completion, secrets with a live remote).
 - Updated `CLAUDE.md` to enforce: minimal scanning, reuse over duplication, Context7 for
