@@ -5,6 +5,37 @@ Most recent entry first.
 
 ---
 
+## 2026-11-21 — First git commit of the scaffold
+
+### Status
+🟢 **Foundation committed to git.** Branch `master`, root commit `6df69f3`
+(`chore: initial project scaffold`), 25 files, 960 insertions. Working tree clean.
+
+### Completed
+- Minor edit in `README.md`: folder-tree diagram now uses `<project-root>/` instead of a
+  hard-coded `procureAI/` top-level name, and a note states the project does not depend on
+  the folder being named `procureAI`.
+- Verified nothing folder-name-specific is referenced in code or configuration.
+- Staged all 25 scaffolding files; confirmed `.venv/`, `__pycache__/`, `.pytest_cache/` and
+  `.env` are excluded by `.gitignore`.
+- Made the initial commit on branch `master`.
+
+### Files changed
+- Modified: `README.md` (folder-tree diagram and note).
+- New git state: root commit `6df69f3` containing the entire scaffold.
+
+### Checks run
+- `git status` after commit → **clean** (nothing to commit, working tree clean).
+- `git log --oneline` → 1 commit on master.
+
+### Next recommended task
+Start the first real feature. A sensible first step is a **`POST /documents` upload endpoint**
+that accepts an uploaded file, saves it to a local `storage/` directory (git-ignored) and
+records a parse-stub (`parse_status = "pending"`) in memory for now — database integration to
+follow once we commit to Supabase/Postgres.
+
+---
+
 ## 2026-11-21 — Backend dependencies installed and verified
 
 ### Status
