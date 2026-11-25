@@ -31,15 +31,20 @@ describe("<AuthGate />", () => {
   beforeEach(() => vi.restoreAllMocks());
   afterEach(() => vi.restoreAllMocks());
 
-  it("renders children when /auth/me returns 200", async () => {
+  it("renders children when /auth/me returns 200 and captures the fresh CSRF token", async () => {
+    const { setCsrfToken, getCsrfToken } = await import("@/lib/api");
+    setCsrfToken(null);
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = typeof input === "string" ? input : (input as URL).toString();
       if (url.endsWith("/auth/me"))
-        return Promise.resolve(jsonResponse(200, { username: "testuser", shared_credential_warning: "" }));
+        return Promise.resolve(jsonResponse(200, {
+          username: "testuser", csrf_token: "tok-me", shared_credential_warning: "",
+        }));
       return Promise.resolve(jsonResponse(404, {}));
     });
     mount();
     expect(await screen.findByTestId("shell")).toBeInTheDocument();
+    expect(getCsrfToken()).toBe("tok-me");
   });
 
   it("redirects to /login when /auth/me returns 401", async () => {

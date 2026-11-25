@@ -64,12 +64,15 @@ def test_each_configured_account_can_log_in(anonymous_client, i):
         "/auth/login",
         json={"username": f"testuser{i}", "password": f"testpass{i}"},
     )
-    assert resp.status_code == 204, resp.text
+    assert resp.status_code == 200, resp.text
+    assert resp.json().get("csrf_token"), f"account {i}: no csrf_token in body"
     assert anonymous_client.cookies.get(SESSION_COOKIE), f"account {i}: no session"
     assert anonymous_client.cookies.get(CSRF_COOKIE), f"account {i}: no csrf"
     me = anonymous_client.get("/auth/me")
     assert me.status_code == 200
-    assert me.json()["username"] == f"testuser{i}"
+    body = me.json()
+    assert body["username"] == f"testuser{i}"
+    assert body.get("csrf_token"), f"account {i}: whoami missing csrf_token"
 
 
 def test_login_wrong_password_is_401_and_sets_no_cookies(anonymous_client):
@@ -293,7 +296,8 @@ def test_two_accounts_hold_concurrent_sessions(anonymous_client):
             "/auth/login",
             json={"username": f"testuser{i}", "password": f"testpass{i}"},
         )
-        assert r.status_code == 204
+        assert r.status_code == 200
+        assert r.json().get("csrf_token")
     r1 = c1.get("/auth/me")
     r2 = c2.get("/auth/me")
     assert r1.json()["username"] == "testuser2"
@@ -312,7 +316,7 @@ def test_reviewer_identity_matches_authenticated_account(anonymous_client, db_se
         "/auth/login",
         json={"username": "testuser4", "password": "testpass4"},
     )
-    assert r.status_code == 204
+    assert r.status_code == 200
     csrf = anonymous_client.cookies.get(CSRF_COOKIE)
     resp = anonymous_client.post(
         f"/projects/{s['project'].id}/suppliers/{s['suppliers'][0].id}/review",
@@ -365,3 +369,84 @@ def test_review_identity_warning_is_honest_about_current_state():
     assert "ignored" in text
     assert "signed-in account" in text or "session" in text
     assert "shared" in text
+
+
+# ---- Cross-origin CSRF: header-only validation, no cookie required ---------
+
+
+def test_login_response_body_carries_csrf_token(anonymous_client):
+    """Cross-origin frontends (Vercel → Render) read the token from the body
+    rather than document.cookie, so /auth/login must expose it there too."""
+    resp = anonymous_client.post(
+        "/auth/login",
+        json={"username": "testuser1", "password": "testpass1"},
+    )
+    assert resp.status_code == 200
+    token = resp.json().get("csrf_token")
+    assert token and isinstance(token, str) and len(token) >= 20
+
+
+def test_whoami_returns_fresh_csrf_token(client):
+    """GET /auth/me returns the CSRF token for the active session so a browser
+    refresh can restore the frontend's in-memory token after boot."""
+    resp = client.get("/auth/me")
+    body = resp.json()
+    expected = client.cookies.get(CSRF_COOKIE)
+    assert body["csrf_token"] == expected
+
+
+def test_unsafe_method_with_header_only_no_cookie_is_accepted(anonymous_client):
+    """Simulates the Vercel → Render case: the browser JS reads the token
+    from the login body and attaches X-CSRF-Token, but document.cookie
+    (cross-origin) yields no CSRF cookie. Validation must pass as long as
+    the header value HMAC-matches the session's nonce."""
+    resp = anonymous_client.post(
+        "/auth/login",
+        json={"username": "testuser1", "password": "testpass1"},
+    )
+    assert resp.status_code == 200
+    token = resp.json()["csrf_token"]
+    session_cookie = anonymous_client.cookies.get(SESSION_COOKIE)
+    # Craft a request that carries the session cookie but NOT the CSRF
+    # cookie — i.e. what the Render origin sees from a Vercel-origin fetch.
+    r = anonymous_client.post(
+        "/projects",
+        json={"name": "csrf-header-only"},
+        headers={
+            "Cookie": f"{SESSION_COOKIE}={session_cookie}",
+            CSRF_HEADER: token,
+        },
+    )
+    assert r.status_code == 201, r.text
+
+
+def test_unsafe_method_with_wrong_header_rejected_even_when_cookie_present(client):
+    r = client.post(
+        "/projects",
+        json={"name": "csrf-bad-header"},
+        headers={CSRF_HEADER: "not-the-right-token"},
+    )
+    assert r.status_code == 403
+    assert r.json()["detail"] == "csrf_token_invalid"
+
+
+def test_unsafe_method_without_any_header_rejected(client):
+    r = client.post(
+        "/projects",
+        json={"name": "csrf-no-header"},
+        headers={CSRF_HEADER: ""},
+    )
+    assert r.status_code == 403
+    assert r.json()["detail"] == "csrf_token_invalid"
+
+
+def test_whoami_token_matches_login_token_for_same_session(anonymous_client):
+    """Both endpoints must emit the same HMAC for the same session nonce so a
+    frontend that got a token from /auth/login and later re-reads /auth/me
+    (after refresh) can mutate without surprise rejection."""
+    login = anonymous_client.post(
+        "/auth/login",
+        json={"username": "testuser1", "password": "testpass1"},
+    )
+    me = anonymous_client.get("/auth/me")
+    assert login.json()["csrf_token"] == me.json()["csrf_token"]

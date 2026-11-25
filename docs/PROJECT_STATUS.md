@@ -1,6 +1,6 @@
 # ProcureAI 2.0 — Project Status
 
-_Living document. Updated after every substantial task. Last update: 2026-11-26 (Vercel SPA deep-link 404 fix — added `frontend/vercel.json` with a single `/(.*) → /index.html` rewrite so direct navigation / refresh on `/dashboard`, `/projects/:id`, `/suppliers`, `/documents`, `/review`, `/login` returns `index.html` instead of Vercel's 404; no React Router / auth / API change; `npm run build` green, 449 kB JS / 132 kB gz)._
+_Living document. Updated after every substantial task. Last update: 2026-11-26 (Cross-origin CSRF fix — `POST /auth/login` now returns 200 + `{"csrf_token":...}`; `GET /auth/me` returns the same HMAC; CSRF middleware validates the header against the session-nonce HMAC and no longer requires the cookie; frontend keeps the token in memory, populates it from login + whoami, clears on logout / 401; same-origin dev still falls back to the cookie. Backend 263/0 (was 257, +6 new CSRF tests), frontend 80/80 (was 73, +7 new), `vite build` green 449 kB JS / 132 kB gz)._
 
 **This is the single mandatory progress-tracking file.** `README.md`, `CLAUDE.md`,
 `CHANGELOG.md`, `docs/DEVELOPMENT_LOG.md` and `docs/ROADMAP.md` are updated only when a
@@ -957,6 +957,44 @@ The committed template at [backend/.env.example](../backend/.env.example) was an
 - password + session-secret placeholder guard: **PASS** (no real secrets).
 
 Not claimed: no runtime "boot the app with this file and confirm the cookie flow" check. The validation is key-parity + placeholder-only. `backend/.env` was not read, not modified.
+
+### 🟢 Cross-origin CSRF fix — body-delivered token + header-only validation (2026-11-26)
+
+**Production symptom**: `POST /projects` on `procureai-neon.vercel.app → procureai-nx5e.onrender.com` returned `403 csrf_token_invalid` while `GET /projects` succeeded. Root cause: the Vercel-origin JS cannot read the `procureai_csrf` cookie set by the Render origin (same-origin policy for `document.cookie`), so the frontend could not mirror it into `X-CSRF-Token`. The browser still sent the cookie automatically on the cross-site request, so the backend saw cookie-present + header-empty and rejected.
+
+**Fix**: deliver the CSRF token through the auth response body instead of relying on client-side cookie reads.
+
+**Backend changes:**
+- [backend/app/auth.py](../backend/app/auth.py) — renamed `_csrf_token_for` → `csrf_token_for` (public). `set_auth_cookies` now returns the CSRF token. CSRF middleware validates the header against `csrf_token_for(secret, user.nonce)` only — cookie match no longer required. Cookie is still set so same-origin dev clients (TestClient, `localhost:5173` via Vite proxy) keep working unchanged.
+- [backend/app/api/auth.py](../backend/app/api/auth.py) — `POST /auth/login` now returns **200** with `LoginResponse(csrf_token=...)` instead of 204. `GET /auth/me` adds `csrf_token` to `WhoAmIResponse`. Session cookies and secret handling unchanged.
+
+**Frontend changes** ([frontend/src/lib/api.ts](../frontend/src/lib/api.ts)):
+- Module-level in-memory `csrfToken`; new `setCsrfToken` / `getCsrfToken` exports.
+- `login()` captures `csrf_token` from the 200 response body and stores it.
+- `whoami()` captures it on every call so `AuthGate`'s mount-time probe restores the token after a refresh.
+- `logout()` clears it in a `try/finally`.
+- `apiRequest` attaches `X-CSRF-Token` from in-memory first, cookie-fallback second (keeps dev tests working).
+- A protected 401 clears the in-memory token before dispatching `SESSION_EXPIRED_EVENT`. `/auth/*` 401s do not (so the first-load `/auth/me` probe doesn't wipe a token that isn't there anyway).
+
+**Security preservation:**
+- Token is still an HMAC-SHA256 of `"csrf:" + session_nonce` with `PROCUREAI_SESSION_SECRET` — identical to before.
+- Validation still requires a valid session (checked earlier in middleware).
+- CORS allow-headers, allow-credentials, cookie attributes, exact-origin match: unchanged.
+- No new attack surface — the header validation on the server was already the authoritative check; the cookie was redundant transport.
+
+**Backward compatibility:**
+- Same-origin dev client (`_CsrfTestClient` in conftest + `localhost:5173` via Vite's proxy) continues to read the CSRF cookie from `document.cookie` and mirror it; the cookie-fallback branch in `apiRequest` plus unchanged cookie-setting on the server means **zero change** to the dev experience.
+- Tests that previously asserted `/auth/login → 204` are updated to expect `200 + {csrf_token}`.
+
+**Tests + results (2026-11-26):**
+- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_auth.py -q` → **44 passed, 1.52 s** (was 37; +6 cross-origin + 1 whoami-token test; 2 existing login-status assertions updated 204 → 200).
+- `cd backend && .venv/Scripts/python.exe -m pytest -q` → **263 passed, 1 pre-existing warning, 20.72 s** (was 257, zero regressions).
+- `cd frontend && node_modules/.bin/vitest run` → **80 passed / 80 across 14 test files, 26.33 s** (was 73, +7 across `src/lib/api.csrf.test.ts`, plus `Login.test.tsx` and `AuthGate.test.tsx` updated to assert token capture).
+- `cd frontend && npm run build` → **exit 0**, `✓ 1659 modules transformed, built in 7.08 s`, `dist/assets/index-*.js 449.33 kB (gz 132.28 kB)`.
+
+**NOT verified this turn:** live production. The fix is not claimed as working against `procureai-neon.vercel.app` → `procureai-nx5e.onrender.com` until the next deploy and a manual browser round-trip on **create project** + **run matching** + **submit review** + **submit SpecCheck override**.
+
+**Scope boundaries respected:** no dependency changes, no migrations, no `.env` or deployment-env change, no server start, no Git operation. CSRF protection not weakened — HMAC token still required.
 
 ### 🟢 Vercel SPA deep-link fix — `frontend/vercel.json` (2026-11-26)
 

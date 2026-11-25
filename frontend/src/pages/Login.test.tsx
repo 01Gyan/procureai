@@ -28,11 +28,13 @@ describe("<Login />", () => {
   beforeEach(() => vi.restoreAllMocks());
   afterEach(() => vi.restoreAllMocks());
 
-  it("posts credentials, navigates to /dashboard on 204", async () => {
+  it("posts credentials, navigates to /dashboard on 200, captures CSRF token for subsequent unsafe requests", async () => {
+    const { setCsrfToken, getCsrfToken } = await import("@/lib/api");
+    setCsrfToken(null);
     const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = typeof input === "string" ? input : (input as URL).toString();
       if (url.endsWith("/auth/login") && init?.method === "POST") {
-        return Promise.resolve(new Response(null, { status: 204 }));
+        return Promise.resolve(jsonResponse(200, { csrf_token: "tok-abc" }));
       }
       return Promise.resolve(jsonResponse(404, { detail: `unexpected ${url}` }));
     });
@@ -43,6 +45,7 @@ describe("<Login />", () => {
     await user.click(screen.getByTestId("login-submit"));
     expect(await screen.findByTestId("dashboard-marker")).toBeInTheDocument();
     expect(spy.mock.calls.some(([u]) => String(u).endsWith("/auth/login"))).toBe(true);
+    expect(getCsrfToken()).toBe("tok-abc");
   });
 
   it("shows 'Invalid credentials.' on 401 and stays on /login", async () => {

@@ -112,7 +112,9 @@ def client(anonymous_client: TestClient) -> TestClient:
         "/auth/login",
         json={"username": "testuser1", "password": "testpass1"},
     )
-    assert resp.status_code == 204, resp.text
+    assert resp.status_code == 200, resp.text
+    assert resp.json().get("csrf_token"), "login body must carry csrf_token"
     assert anonymous_client.cookies.get("procureai_session")
+    # CSRF cookie is still set for same-origin dev-client compatibility.
     assert anonymous_client.cookies.get(CSRF_COOKIE)
     return anonymous_client

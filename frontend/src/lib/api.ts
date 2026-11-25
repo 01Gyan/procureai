@@ -47,6 +47,29 @@ function readCookie(name: string): string {
   return match ? decodeURIComponent(match.slice(name.length + 1)) : "";
 }
 
+/** Cross-origin-safe CSRF token store.
+ *
+ * In a cross-origin deploy (Vercel frontend → Render backend) document.cookie
+ * on the frontend origin cannot read a cookie set by the backend origin, so
+ * the backend must deliver the token through the response body of /auth/login
+ * and /auth/me. We keep it in module-level memory; it is cleared on logout
+ * and on any session-expired event. The same-origin dev/test path still falls
+ * back to readCookie(CSRF_COOKIE) if the in-memory value is missing.
+ */
+let csrfToken: string | null = null;
+
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token;
+}
+
+export function getCsrfToken(): string | null {
+  return csrfToken;
+}
+
+function resolveCsrfToken(): string {
+  return csrfToken ?? readCookie(CSRF_COOKIE);
+}
+
 /** Dispatch a 401 globally so AuthGate (or a top-level listener) can redirect
  *  the user to /login without every call site handling it. */
 export const SESSION_EXPIRED_EVENT = "procureai:session-expired";
@@ -64,7 +87,7 @@ export async function apiRequest<T = unknown>(
     ...((headers as Record<string, string> | undefined) ?? {}),
   };
   if (UNSAFE_METHODS.has(upperMethod)) {
-    const csrf = readCookie(CSRF_COOKIE);
+    const csrf = resolveCsrfToken();
     if (csrf && !(CSRF_HEADER in mergedHeaders)) mergedHeaders[CSRF_HEADER] = csrf;
   }
   const init: RequestInit = {
@@ -93,6 +116,9 @@ export async function apiRequest<T = unknown>(
       && typeof window !== "undefined"
       && !path.startsWith("/auth/")
     ) {
+      // Any protected 401 means the session the in-memory token was bound to
+      // is gone; drop it so a subsequent login writes a fresh one.
+      csrfToken = null;
       window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT, { detail: { path } }));
     }
     throw new ApiError(detail, response.status, url, parsed);
@@ -229,22 +255,34 @@ export function listSuppliers(signal?: AbortSignal): Promise<Supplier[]> {
 
 export interface WhoAmI {
   username: string;
+  csrf_token: string;
   shared_credential_warning: string;
 }
 
-export function login(username: string, password: string): Promise<void> {
-  return apiRequest<void>("/auth/login", {
+export interface LoginResponse {
+  csrf_token: string;
+}
+
+export async function login(username: string, password: string): Promise<void> {
+  const resp = await apiRequest<LoginResponse>("/auth/login", {
     method: "POST",
     json: { username, password },
   });
+  csrfToken = resp?.csrf_token ?? null;
 }
 
-export function logout(): Promise<void> {
-  return apiRequest<void>("/auth/logout", { method: "POST" });
+export async function logout(): Promise<void> {
+  try {
+    await apiRequest<void>("/auth/logout", { method: "POST" });
+  } finally {
+    csrfToken = null;
+  }
 }
 
-export function whoami(signal?: AbortSignal): Promise<WhoAmI> {
-  return apiGet<WhoAmI>("/auth/me", { signal });
+export async function whoami(signal?: AbortSignal): Promise<WhoAmI> {
+  const resp = await apiGet<WhoAmI>("/auth/me", { signal });
+  if (resp?.csrf_token) csrfToken = resp.csrf_token;
+  return resp;
 }
 
 // ---- Document ----

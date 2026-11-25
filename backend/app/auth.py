@@ -57,9 +57,9 @@ def _sign(secret: str, payload: bytes) -> bytes:
     return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).digest()
 
 
-def _csrf_token_for(secret: str, nonce: str) -> str:
+def csrf_token_for(secret: str, nonce: str) -> str:
     """CSRF token = HMAC(secret, "csrf:" + session_nonce). Deterministic per
-    session so cookie and header can carry the same value; unforgeable
+    session so the frontend can derive-match server-side; unforgeable
     without the secret."""
     return _b64url(_sign(secret, b"csrf:" + nonce.encode("utf-8")))
 
@@ -71,7 +71,7 @@ def _issue_session(secret: str, username: str) -> tuple[str, str, int]:
     payload = f"{username}:{iat}:{nonce}".encode("utf-8")
     sig = _sign(secret, payload)
     cookie = f"{_b64url(payload)}.{_b64url(sig)}"
-    return cookie, _csrf_token_for(secret, nonce), iat
+    return cookie, csrf_token_for(secret, nonce), iat
 
 
 def _read_session(
@@ -125,15 +125,21 @@ def _delete_cookie_kwargs(settings: Settings) -> dict:
     }
 
 
-def set_auth_cookies(response: Response, settings: Settings, username: str) -> None:
+def set_auth_cookies(response: Response, settings: Settings, username: str) -> str:
+    """Set session + CSRF cookies and return the CSRF token.
+
+    The token is ALSO returned in the auth response body so cross-origin
+    frontends (e.g. Vercel → Render) that cannot read a backend-origin
+    cookie via document.cookie can still populate X-CSRF-Token. The cookie
+    is kept for same-origin dev / test compatibility.
+    """
     cookie_value, csrf_token, _iat = _issue_session(
         settings.procureai_session_secret, username,
     )
     base = _secure_cookie_kwargs(settings.procureai_session_ttl_seconds, settings)
     response.set_cookie(SESSION_COOKIE, cookie_value, httponly=True, **base)
-    # The CSRF cookie must be readable by the browser JS so the frontend can
-    # mirror it into the X-CSRF-Token header; HttpOnly would defeat the pattern.
     response.set_cookie(CSRF_COOKIE, csrf_token, httponly=False, **base)
+    return csrf_token
 
 
 def clear_auth_cookies(response: Response, settings: Settings) -> None:
@@ -211,15 +217,14 @@ async def csrf_middleware(request: Request, call_next):
         # check needed on unauthenticated unsafe requests.
         return await call_next(request)
 
-    csrf_cookie = request.cookies.get(CSRF_COOKIE, "")
     csrf_header = request.headers.get(CSRF_HEADER, "")
-    expected = _csrf_token_for(settings.procureai_session_secret, user.nonce)
-    if (
-        not csrf_cookie
-        or not csrf_header
-        or not hmac.compare_digest(csrf_cookie, csrf_header)
-        or not hmac.compare_digest(csrf_cookie, expected)
-    ):
+    expected = csrf_token_for(settings.procureai_session_secret, user.nonce)
+    # Validate the header only. Cross-origin deployments (Vercel → Render)
+    # cannot read the backend-origin CSRF cookie via document.cookie; the
+    # header value must stand on its own HMAC against the session nonce.
+    # Same-origin dev/test clients still receive the cookie and can mirror
+    # it into the header unchanged — behaviour is identical there.
+    if not csrf_header or not hmac.compare_digest(csrf_header, expected):
         from fastapi.responses import JSONResponse
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -235,6 +240,7 @@ __all__ = [
     "SessionUser",
     "clear_auth_cookies",
     "csrf_middleware",
+    "csrf_token_for",
     "require_session",
     "set_auth_cookies",
     "verify_password",
