@@ -1,6 +1,6 @@
 # ProcureAI 2.0 — Project Status
 
-_Living document. Updated after every substantial task. Last update: 2026-11-25 (Frontend `npm run build` now green — 9 pre-existing TypeScript errors fixed by widening `Td`/`Th` to accept native HTML attrs, removing an unused import + a duplicate object key + an unused test param, and splitting vitest config into `vitest.config.ts` to resolve the dual-vite Plugin-type clash; no dependency / app logic change; backend 257/0, frontend 73/73 passing, `vite build` **449 kB JS / 132 kB gz**)._
+_Living document. Updated after every substantial task. Last update: 2026-11-26 (Vercel SPA deep-link 404 fix — added `frontend/vercel.json` with a single `/(.*) → /index.html` rewrite so direct navigation / refresh on `/dashboard`, `/projects/:id`, `/suppliers`, `/documents`, `/review`, `/login` returns `index.html` instead of Vercel's 404; no React Router / auth / API change; `npm run build` green, 449 kB JS / 132 kB gz)._
 
 **This is the single mandatory progress-tracking file.** `README.md`, `CLAUDE.md`,
 `CHANGELOG.md`, `docs/DEVELOPMENT_LOG.md` and `docs/ROADMAP.md` are updated only when a
@@ -957,6 +957,31 @@ The committed template at [backend/.env.example](../backend/.env.example) was an
 - password + session-secret placeholder guard: **PASS** (no real secrets).
 
 Not claimed: no runtime "boot the app with this file and confirm the cookie flow" check. The validation is key-parity + placeholder-only. `backend/.env` was not read, not modified.
+
+### 🟢 Vercel SPA deep-link fix — `frontend/vercel.json` (2026-11-26)
+
+Production issue observed by user: `https://procureai-neon.vercel.app` loads correctly, in-app navigation works, but a direct open or refresh of `https://procureai-neon.vercel.app/dashboard` returns Vercel's static 404 page. Same would affect every non-root route.
+
+**Root cause**: React Router uses `BrowserRouter` ([frontend/src/main.tsx:3](../frontend/src/main.tsx:3)) so routes are real paths, but the repo had **no `vercel.json`** — Vercel's static host looked for a `/dashboard` file in `dist/`, didn't find one, returned 404 before the SPA could boot.
+
+**Fix**: [frontend/vercel.json](../frontend/vercel.json) with a single catch-all rewrite:
+
+```json
+{ "rewrites": [ { "source": "/(.*)", "destination": "/index.html" } ] }
+```
+
+Hashed `dist/assets/*` filenames still resolve against the real filesystem first — Vercel only rewrites when no file matches. Unknown in-app paths continue to render the React `NotFound` component via the `<Route path="*">` catch in [frontend/src/routes.tsx:32](../frontend/src/routes.tsx:32).
+
+**Verification this turn:**
+- JSON parse check (`node -e "JSON.parse(...)"`) → `json valid`.
+- `cd frontend; npm run build` → **exit 0**, `✓ 1659 modules transformed, built in 5.94 s`. Output: `dist/index.html 0.88 kB (0.46 kB gz) · dist/assets/index-*.css 27.55 kB (6.30 kB gz) · dist/assets/index-*.js 449.13 kB (132.20 kB gz)` — identical byte sizes to the pre-fix build, confirming the config file does not change bundling.
+
+**Explicit scope boundaries respected:**
+- No React Router / AuthGate / API / auth / Render / Neon code touched.
+- No dependency installed, upgraded, downgraded, or removed.
+- No server started, no Git operation.
+
+**NOT independently verifiable from the repo:** whether the Vercel project's Root Directory is set to `frontend` (no `.vercel/project.json` committed). File placed under `frontend/` on the strength of the user's stated configuration. If Root Directory is actually the repo root, the file needs to move up one level to `./vercel.json` with identical content.
 
 ### 🟢 Frontend — pre-existing TypeScript build errors fixed (2026-11-25)
 
