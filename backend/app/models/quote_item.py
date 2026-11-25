@@ -57,6 +57,11 @@ class QuoteItem(Base, TimestampMixin):
     source_ref: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     # Validation flags: see app/services/parsing.py for the catalogue.
     warnings: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    # Structured quoted technical attributes. Envelope mirrors BoqItem:
+    #   {"attributes": {name: value, ...}, "mandatory": []}
+    # `mandatory` is always empty on the quote side (only BOQ carries requirements)
+    # but the envelope stays identical so loaders and validators can share code.
+    attributes: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
     def __repr__(self) -> str:
         return (

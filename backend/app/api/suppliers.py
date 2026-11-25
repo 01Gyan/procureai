@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -25,3 +26,9 @@ def create_supplier(payload: SupplierCreate, db: Session = Depends(get_db)) -> S
         )
     db.refresh(supplier)
     return supplier
+
+
+@router.get("", response_model=list[SupplierRead])
+def list_suppliers(db: Session = Depends(get_db)) -> list[Supplier]:
+    """All suppliers in the database, alphabetical by name."""
+    return list(db.scalars(select(Supplier).order_by(Supplier.name)).all())

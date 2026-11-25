@@ -137,6 +137,23 @@ application code.
 - **Environment variables** — copy `.env.example` to `.env` and fill in values once services
   exist. Never commit `.env`.
 
+### Document storage
+
+V1 writes uploaded PDFs to a local directory, resolved in this order:
+
+1. Environment variable **`STORAGE_ROOT`** (absolute path). Use this to point at a
+   mounted persistent disk in production.
+2. Otherwise the baked-in default `backend/storage/` (git-ignored).
+
+**Known V1 limitation — ephemeral storage.** On Render Free (the V1 deploy target)
+the container filesystem is wiped on every cold start and redeploy. `Document` rows
+and all derived data (BOQ/quote items, matches, SpecCheck, reviews) remain in
+PostgreSQL, but the raw PDF bytes may be gone. The content, extract and parse
+endpoints therefore return **HTTP 410 `file_missing_after_restart`** when the stored
+file is absent, and the UI prompts the user to re-upload the document. This is
+honest-by-design — ProcureAI never silently reseeds synthetic files over real
+uploads. Object storage is planned for a post-V1 release.
+
 See [docs/TESTING.md](docs/TESTING.md) for the planned vs. working test commands.
 
 ---

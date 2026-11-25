@@ -79,3 +79,22 @@ tmp/
 *.pkl
 ml/**/models/
 ml/**/artifacts/
+
+# ---------- TypeScript generated files ----------
+*.tsbuildinfo
+
+# ---------- Local databases and backups ----------
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.sql
+
+# ---------- Local uploaded files / runtime storage ----------
+backend/storage/
+backend/uploads/
+storage/
+uploads/
+
+# ---------- Impeccable skill state (auto-generated) ----------
+/.impeccable/

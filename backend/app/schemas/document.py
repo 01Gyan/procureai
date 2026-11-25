@@ -19,6 +19,19 @@ class DocumentRead(BaseModel):
     updated_at: datetime
 
 
+class DocumentSummary(BaseModel):
+    """Public, project-scoped document listing — no storage paths exposed."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    project_id: UUID
+    type: str
+    filename: str
+    parse_status: str
+    created_at: datetime
+    updated_at: datetime
+
+
 class DocumentExtractResult(BaseModel):
     """Summary returned from POST /documents/{id}/extract.
 

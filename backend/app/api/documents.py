@@ -36,6 +36,24 @@ from app.storage import DocumentStore, DocumentStorageError, get_document_store
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 
+def _require_stored_file(store: DocumentStore, doc: Document):
+    """Return the on-disk path or raise 410 if the file is gone.
+
+    V1 runs on ephemeral storage: a container restart (or redeploy) wipes
+    ``backend/storage/`` while ``Document`` rows remain in the DB. Rather
+    than letting PyMuPDF / FileResponse crash with FileNotFoundError, this
+    surfaces a clear ``file_missing_after_restart`` so the UI can prompt
+    the user to re-upload.
+    """
+    path = store.root / doc.storage_ref
+    if not path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="file_missing_after_restart",
+        )
+    return path
+
+
 @router.post("", response_model=DocumentRead, status_code=status.HTTP_201_CREATED)
 def upload_document(
     project_id: uuid.UUID = Form(...),
@@ -110,7 +128,7 @@ def extract_document(
             detail=f"Document {document_id} not found.",
         )
 
-    file_path = store.root / doc.storage_ref
+    file_path = _require_stored_file(store, doc)
     now_iso = datetime.now(timezone.utc).isoformat()
     extractor_tag = f"pymupdf-{PYMUPDF_VERSION}"
 
@@ -246,16 +264,75 @@ def _match_supplier_by_normalized_name(
     # filter keeps the normalizer in one place. If this list ever grows into
     # the thousands, a dedicated `normalized_name` column + index is the
     # right next step.
-    all_suppliers = db.execute(select(Supplier)).scalars().all()
-    matches = [
-        s for s in all_suppliers
-        if normalize_supplier_name(s.name) == normalized
-    ]
+    parsed_tokens = set(normalized.split())
+    matches: list[Supplier] = []
+    for s in db.execute(select(Supplier)).scalars().all():
+        sup_tokens = set(normalize_supplier_name(s.name).split())
+        if not sup_tokens:
+            continue
+        # Token-subset match (either direction): short registered name links
+        # to a longer parsed name, and vice versa. Exact match is the
+        # equal-length case. Disjoint names never match.
+        if sup_tokens <= parsed_tokens or parsed_tokens <= sup_tokens:
+            matches.append(s)
     if len(matches) == 1:
         return matches[0].id, None
     if len(matches) == 0:
         return None, f"no_matching_supplier:{raw_name}"
     return None, f"ambiguous_supplier_match:{len(matches)}_candidates_for:{raw_name}"
+
+
+@router.delete(
+    "/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["documents"],
+    responses={
+        204: {"description": "Document and its on-disk file deleted."},
+        404: {"description": "Document not found."},
+    },
+)
+def delete_document(
+    document_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    store: DocumentStore = Depends(get_document_store),
+) -> None:
+    """Delete a document row and its stored file.
+
+    DB cascades remove dependent ``boq_item`` / ``quote_item`` rows (migration
+    20261121_0003), which in turn cascade to ``item_match``, ``compliance_check``
+    and ``anomaly_flag`` (migrations 20261122_0004 / 0005). Reviewer decisions
+    in ``review`` are scoped to (project, supplier) so they are NOT touched by
+    deleting a document.
+
+    Order of operations: DB commit first, then unlink the file. If the file
+    unlink fails the row is already gone — the file is an orphan the admin can
+    sweep later; losing the authoritative row would be worse.
+    """
+    doc = db.get(Document, document_id)
+    if doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document {document_id} not found.",
+        )
+
+    file_path = store.root / doc.storage_ref
+    try:
+        db.delete(doc)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="document_delete_failed",
+        )
+
+    # Best-effort file removal — missing_ok guards the already-gone case; any
+    # other OSError leaves an orphan the sweep job cleans up.
+    try:
+        file_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return None
 
 
 @router.post(
@@ -292,7 +369,7 @@ def parse_document_items(
             ),
         )
 
-    pdf_path = store.root / doc.storage_ref
+    pdf_path = _require_stored_file(store, doc)
     doc_type = doc.type.lower()
 
     try:

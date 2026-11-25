@@ -3,7 +3,7 @@
 # added later, as those features are built and approved.
 
 fastapi>=0.115,<1.0
-python-multipart>=0.0.9,<1.0   # Required by FastAPI for multipart/form-data uploads (POST /documents)
+python-multipart>=0.0.18,<1.0   # Required by FastAPI for multipart/form-data uploads (POST /documents); floor raised for CVE-2024-53981 (DoS), patched in 0.0.18.
 uvicorn[standard]>=0.30,<1.0
 pydantic>=2.7,<3.0
 pydantic-settings>=2.3,<3.0
@@ -16,6 +16,12 @@ psycopg[binary]>=3.1,<4.0   # PostgreSQL driver (psycopg 3); matches postgresql+
 # --- Document ingestion ---
 PyMuPDF>=1.24,<2.0          # PDF text + table extraction; import as `pymupdf` (modern) or `fitz` (deprecated)
 
+# --- Machine learning (matching + anomaly detection) ---
+scikit-learn>=1.5,<2.0      # TF-IDF + cosine similarity for BOQ↔quote matching; IsolationForest for price anomalies
+
+# --- MCP (Kaya specialist callable surface) ---
+mcp>=2.3,<3.0              # Official Model Context Protocol SDK (modelcontextprotocol.io); provides mcp.server.mcpserver.MCPServer
+
 # --- Development / testing ---
-pytest>=8.0,<9.0
+pytest>=9.0.3,<10.0
 httpx>=0.27,<1.0   # required by fastapi.testclient / Starlette TestClient

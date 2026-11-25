@@ -7,17 +7,32 @@ anomaly detection, compliance checks or database access.
 
 from __future__ import annotations
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.middleware.base import BaseHTTPMiddleware
 
+from .api import anomaly as anomaly_api
+from .api import auth as auth_api
 from .api import documents as documents_api
+from .api import matches as matches_api
 from .api import projects as projects_api
+from .api import reviews as reviews_api
+from .api import speccheck as speccheck_api
 from .api import suppliers as suppliers_api
+from .auth import CSRF_HEADER, csrf_middleware, require_session
 from .config import get_settings
 from .db.session import get_engine
+
+_settings = get_settings()
+_production = _settings.app_env == "production"
+
+# Fail fast on half-configured slots or duplicate usernames so a bad deploy
+# never serves traffic with a surprising auth map. Empty map (no slots set)
+# is allowed here — verify_password still refuses every login attempt.
+_settings.credentials()
 
 app = FastAPI(
     title="ProcureAI 2.0 API",
@@ -26,19 +41,24 @@ app = FastAPI(
         "Evidence-driven procurement decision-support API (skeleton). "
         "Decision-support only: a human reviews and approves all decisions."
     ),
+    # Hide the API surface from unauthenticated scanners in production.
+    docs_url=None if _production else "/docs",
+    redoc_url=None if _production else "/redoc",
+    openapi_url=None if _production else "/openapi.json",
 )
 
-# CORS — allow the Vite dev server. Production origins get added here when the
-# deployment target is chosen (see docs/ROADMAP.md 30 Nov security review).
+# CSRF guard registered OUTSIDE CORS so the preflight OPTIONS short-circuits
+# through CORS first (CORS middleware is added second → runs outermost).
+app.add_middleware(BaseHTTPMiddleware, dispatch=csrf_middleware)
+
+# CORS — env-driven. Tight methods/headers; credentials:true for the cookie.
+_allowed = [o.strip() for o in _settings.allowed_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
-    ],
+    allow_origins=_allowed,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", CSRF_HEADER],
 )
 
 
@@ -77,16 +97,27 @@ def health_db() -> DatabaseHealthResponse:
     """
     try:
         with get_engine().connect() as conn:
-            dbname = conn.execute(text("SELECT current_database()")).scalar_one()
-    except SQLAlchemyError as exc:
+            conn.execute(text("SELECT 1")).scalar_one()
+    except SQLAlchemyError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"status": "unreachable", "reason": exc.__class__.__name__},
+            # Do not leak the exception class or DB name to anonymous callers.
+            detail={"status": "unreachable"},
         )
-    return DatabaseHealthResponse(status="ok", database=str(dbname))
+    return DatabaseHealthResponse(status="ok", database="ok")
 
 
 # --- Routers ---
-app.include_router(projects_api.router)
-app.include_router(suppliers_api.router)
-app.include_router(documents_api.router)
+# Auth routes are public (login creates the session; logout/me are gated
+# individually on the dependency inside auth_api).
+app.include_router(auth_api.router)
+# Everything else requires a valid session cookie. Router-level dependency
+# attaches require_session to every endpoint inside each router.
+_PROTECTED = [Depends(require_session)]
+app.include_router(projects_api.router, dependencies=_PROTECTED)
+app.include_router(suppliers_api.router, dependencies=_PROTECTED)
+app.include_router(documents_api.router, dependencies=_PROTECTED)
+app.include_router(matches_api.router, dependencies=_PROTECTED)
+app.include_router(speccheck_api.router, dependencies=_PROTECTED)
+app.include_router(anomaly_api.router, dependencies=_PROTECTED)
+app.include_router(reviews_api.router, dependencies=_PROTECTED)

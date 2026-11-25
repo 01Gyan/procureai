@@ -12,6 +12,7 @@ interface EvidenceLinkProps {
   /** Optional alternative label content. */
   children?: ReactNode;
   className?: string;
+  "data-testid"?: string;
 }
 
 /**
@@ -26,6 +27,7 @@ export default function EvidenceLink({
   href,
   children,
   className,
+  "data-testid": dataTestId,
 }: EvidenceLinkProps) {
   const classes = cn(
     "inline-flex items-center gap-1 font-mono text-[11px] uppercase tracking-[0.1em]",
@@ -43,7 +45,7 @@ export default function EvidenceLink({
 
   if (href) {
     return (
-      <a href={href} className={classes} aria-label={`Evidence: ${reference}`}>
+      <a href={href} className={classes} aria-label={`Evidence: ${reference}`} data-testid={dataTestId}>
         {marker}
         <span>{children ?? reference}</span>
       </a>
@@ -55,6 +57,7 @@ export default function EvidenceLink({
       onClick={onClick}
       className={classes}
       aria-label={`Evidence: ${reference}`}
+      data-testid={dataTestId}
     >
       {marker}
       <span>{children ?? reference}</span>

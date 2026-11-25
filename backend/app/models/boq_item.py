@@ -41,6 +41,11 @@ class BoqItem(Base, TimestampMixin):
     source_ref: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     # Validation flags: ["missing_quantity", "non_numeric_quantity:ABC", ...]
     warnings: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    # Structured required technical attributes. Envelope:
+    #   {"attributes": {name: value, ...}, "mandatory": [name, ...]}
+    # `mandatory` names attributes whose non-compliance disqualifies a supplier
+    # at decision time (hard eligibility gates enforced by DecisionTrace).
+    attributes: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
     def __repr__(self) -> str:
         return f"<BoqItem line_no={self.line_no} code={self.item_code!r}>"

@@ -5,6 +5,10 @@ Read this file first at the start of every task.
 ## Orientation
 - Use `README.md` for the project overview and `docs/DEVELOPMENT_LOG.md` for the latest progress
   and the next recommended task.
+- `docs/KAYA_CHALLENGE.md` is the authoritative source for the Kaya AI Grand Challenge
+  requirements, the MCP + private/offline architectural decisions, the agent output
+  contract and the compliance-gap assessment template. Read it before any planning or
+  architecture work. Do NOT restate its contents in other docs — link to it.
 - Inspect only the files relevant to the current task. Do not scan the whole repository by
   default — prefer targeted `grep` / `glob` lookups over reading many files.
 

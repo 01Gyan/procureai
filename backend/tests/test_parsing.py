@@ -11,6 +11,19 @@ from sqlalchemy import select
 from app.models.boq_item import BoqItem
 from app.models.document import Document
 from app.models.quote_item import QuoteItem
+from app.models.supplier import Supplier
+
+
+def _clear_suppliers(db_session) -> None:
+    """Delete any pre-existing Supplier rows inside the test's SAVEPOINT.
+
+    The live DB may carry operator-seeded rows (Volteq / Northstar / Meridian)
+    that would otherwise token-subset-match the synthetic PDFs and produce
+    ambiguity. The delete is scoped to this test's nested transaction and
+    rolls back on teardown — the live rows survive.
+    """
+    db_session.query(Supplier).delete()
+    db_session.flush()
 
 DATASET_PDF_DIR = (
     Path(__file__).resolve().parents[2]
@@ -85,6 +98,7 @@ def test_parse_boq_pdf_produces_15_items_with_source_refs(client, db_session):
 
 
 def test_parse_quotation_pdf_captures_prices_lead_warranty_exclusions(client, db_session):
+    _clear_suppliers(db_session)
     proj = _create_project(client, name="Quote parse (Volteq)")
     # Supplier-matching is covered by dedicated tests below; register the
     # supplier here so the generic parsing check sees a clean doc_warnings list.
@@ -250,6 +264,7 @@ def test_parse_items_is_idempotent_on_repeat(client, db_session):
 
 
 def test_parse_quote_sets_supplier_id_when_name_matches(client, db_session):
+    _clear_suppliers(db_session)
     """Exact normalized-name match → every parsed row carries the supplier UUID."""
     proj = _create_project(client, name="Supplier match")
     sup = client.post(
@@ -277,6 +292,7 @@ def test_parse_quote_sets_supplier_id_when_name_matches(client, db_session):
 def test_parse_quote_matches_supplier_even_with_different_corporate_suffix(
     client, db_session,
 ):
+    _clear_suppliers(db_session)
     """Normalization strips Pvt/Ltd/(SYNTHETIC), so a leaner name still matches."""
     proj = _create_project(client, name="Suffix-stripped match")
     sup = client.post("/suppliers", json={"name": "Volteq Switchgear"})
@@ -299,9 +315,11 @@ def test_parse_quote_matches_supplier_even_with_different_corporate_suffix(
 def test_parse_quote_leaves_supplier_id_null_when_supplier_unknown(
     client, db_session,
 ):
-    """No matching Supplier row → supplier_id stays NULL + 'no_matching_supplier' warning."""
+    """Disjoint supplier tokens → supplier_id stays NULL + 'no_matching_supplier' warning."""
+    _clear_suppliers(db_session)
     proj = _create_project(client, name="Unknown supplier")
-    # Create an unrelated supplier so the suppliers table isn't empty.
+    # Register a supplier whose tokens are disjoint from the parsed name so
+    # token-subset matching correctly rejects the link.
     other = client.post("/suppliers", json={"name": "Northstar Electricals LLC"})
     assert other.status_code == 201
 
@@ -320,7 +338,6 @@ def test_parse_quote_leaves_supplier_id_null_when_supplier_unknown(
     assert all(r.supplier_id is None for r in rows), "no supplier linked"
 
     # Verify no stray Supplier was auto-created.
-    from app.models.supplier import Supplier
     supplier_names = {
         s.name for s in db_session.scalars(select(Supplier)).all()
     }
@@ -332,6 +349,7 @@ def test_parse_quote_leaves_supplier_id_null_when_match_is_ambiguous(
     client, db_session,
 ):
     """Two existing suppliers both normalize to the same key → NULL + ambiguity warning."""
+    _clear_suppliers(db_session)
     proj = _create_project(client, name="Ambiguous supplier")
     r1 = client.post("/suppliers", json={"name": "Volteq Switchgear Pvt. Ltd."})
     r2 = client.post("/suppliers", json={"name": "Volteq Switchgear Limited"})
@@ -357,6 +375,7 @@ def test_parse_quote_supplier_id_persists_across_repeated_extraction(
     client, db_session,
 ):
     """Re-parse must keep the supplier_id linkage (no duplicates, no orphans)."""
+    _clear_suppliers(db_session)
     proj = _create_project(client, name="Repeat supplier link")
     sup = client.post("/suppliers", json={"name": "Volteq Switchgear"})
     supplier_id = sup.json()["id"]
@@ -394,3 +413,96 @@ def test_parse_items_persists_warnings_list_format(client, db_session):
         if r.warnings is not None:
             assert isinstance(r.warnings, list)
             assert all(isinstance(w, str) for w in r.warnings)
+
+
+# ---- Supplier-link token-subset matching ------------------------------------
+
+
+def test_parse_quote_links_short_registered_name_to_longer_parsed_name(
+    client, db_session,
+):
+    """Registered 'Volteq' must link to parsed 'Volteq Switchgear Pvt. Ltd. (SYNTHETIC)'."""
+    _clear_suppliers(db_session)
+    proj = _create_project(client, name="Short-name link")
+    sup = client.post("/suppliers", json={"name": "Volteq"})
+    assert sup.status_code == 201
+    supplier_id = sup.json()["id"]
+
+    doc_id = _upload_and_extract(
+        client, proj["id"], "quotation_volteq.pdf", "quotation",
+    )
+    resp = client.post(f"/documents/{doc_id}/parse-items")
+    assert resp.status_code == 200, resp.text
+    warnings = resp.json()["doc_warnings"]
+    assert not any(w.startswith("no_matching_supplier") for w in warnings), warnings
+    assert not any(w.startswith("ambiguous_supplier_match") for w in warnings), warnings
+
+    rows = db_session.scalars(
+        select(QuoteItem).where(QuoteItem.source_document_id == uuid.UUID(doc_id))
+    ).all()
+    assert rows and all(str(r.supplier_id) == supplier_id for r in rows)
+
+
+def test_parse_quote_ambiguous_when_two_short_names_both_subset(
+    client, db_session,
+):
+    """Two registered suppliers both token-subsets of the parsed name → NULL + warning."""
+    _clear_suppliers(db_session)
+    proj = _create_project(client, name="Subset ambiguity")
+    assert client.post("/suppliers", json={"name": "Volteq"}).status_code == 201
+    assert client.post("/suppliers", json={"name": "Switchgear"}).status_code == 201
+
+    doc_id = _upload_and_extract(
+        client, proj["id"], "quotation_volteq.pdf", "quotation",
+    )
+    resp = client.post(f"/documents/{doc_id}/parse-items")
+    assert resp.status_code == 200, resp.text
+    warnings = resp.json()["doc_warnings"]
+    assert any(w.startswith("ambiguous_supplier_match:") for w in warnings), warnings
+
+    rows = db_session.scalars(
+        select(QuoteItem).where(QuoteItem.source_document_id == uuid.UUID(doc_id))
+    ).all()
+    assert rows and all(r.supplier_id is None for r in rows)
+
+
+def test_parse_quote_disjoint_name_does_not_match(client, db_session):
+    """'Acme' shares no tokens with 'Volteq Switchgear' → no_matching_supplier."""
+    _clear_suppliers(db_session)
+    proj = _create_project(client, name="Disjoint name")
+    assert client.post("/suppliers", json={"name": "Acme"}).status_code == 201
+
+    doc_id = _upload_and_extract(
+        client, proj["id"], "quotation_volteq.pdf", "quotation",
+    )
+    resp = client.post(f"/documents/{doc_id}/parse-items")
+    assert resp.status_code == 200, resp.text
+    warnings = resp.json()["doc_warnings"]
+    assert any(w.startswith("no_matching_supplier:") for w in warnings), warnings
+
+    rows = db_session.scalars(
+        select(QuoteItem).where(QuoteItem.source_document_id == uuid.UUID(doc_id))
+    ).all()
+    assert rows and all(r.supplier_id is None for r in rows)
+
+
+def test_parse_quote_exact_name_still_matches(client, db_session):
+    """Regression guard: full registered name identical to parsed tokens still links."""
+    _clear_suppliers(db_session)
+    proj = _create_project(client, name="Exact match guard")
+    sup = client.post("/suppliers", json={"name": "Volteq Switchgear Pvt. Ltd."})
+    assert sup.status_code == 201
+    supplier_id = sup.json()["id"]
+
+    doc_id = _upload_and_extract(
+        client, proj["id"], "quotation_volteq.pdf", "quotation",
+    )
+    resp = client.post(f"/documents/{doc_id}/parse-items")
+    assert resp.status_code == 200, resp.text
+    warnings = resp.json()["doc_warnings"]
+    assert not any(w.startswith("no_matching_supplier") for w in warnings), warnings
+
+    rows = db_session.scalars(
+        select(QuoteItem).where(QuoteItem.source_document_id == uuid.UUID(doc_id))
+    ).all()
+    assert rows and all(str(r.supplier_id) == supplier_id for r in rows)

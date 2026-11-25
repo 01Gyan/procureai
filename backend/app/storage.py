@@ -15,6 +15,8 @@ from typing import ClassVar
 
 from fastapi import UploadFile, status
 
+from app.config import get_settings
+
 # File-extension allowlist. Kept narrow to the formats ProcureAI will parse
 # (BOQs, quotations, datasheets). Extend here with a reason, not silently.
 ALLOWED_EXTENSIONS: set[str] = {".pdf", ".xlsx", ".xls", ".csv", ".docx", ".doc"}
@@ -24,7 +26,13 @@ ALLOWED_EXTENSIONS: set[str] = {".pdf", ".xlsx", ".xls", ".csv", ".docx", ".doc"
 MAX_FILE_SIZE_BYTES: int = 25 * 1024 * 1024
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent  # .../backend
-_STORAGE_ROOT = _BACKEND_DIR / "storage"
+_DEFAULT_STORAGE_ROOT = _BACKEND_DIR / "storage"
+
+
+def _default_root() -> Path:
+    """Resolve the store root from settings; falls back to backend/storage/."""
+    override = get_settings().storage_root.strip()
+    return Path(override) if override else _DEFAULT_STORAGE_ROOT
 
 
 class DocumentStorageError(Exception):
@@ -49,7 +57,7 @@ class DocumentStore:
     _default: ClassVar["DocumentStore | None"] = None
 
     def __init__(self, root: Path | None = None) -> None:
-        self.root = Path(root) if root is not None else _STORAGE_ROOT
+        self.root = Path(root) if root is not None else _default_root()
         self.root.mkdir(parents=True, exist_ok=True)
 
     @classmethod

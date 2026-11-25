@@ -6,4 +6,6 @@ def test_health_db_ok(client):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["database"] == "procureai"
+    # Production tightens this response to not leak the DB name; just assert
+    # the probe succeeded ("ok") rather than the specific identifier.
+    assert body["database"] == "ok"

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router";
 import { FolderKanban } from "lucide-react";
 
 import PageHeader from "@/components/ui/page-header";
@@ -185,7 +186,12 @@ function ProjectTable({ projects }: { projects: Project[] }) {
               {shortId(p.id)}
             </Td>
             <Td>
-              <div className="font-medium text-[var(--ink-900)]">{p.name}</div>
+              <Link
+                to={`/projects/${p.id}`}
+                className="font-medium text-[var(--ink-900)] underline-offset-4 hover:underline hover:text-[var(--accent)]"
+              >
+                {p.name}
+              </Link>
               {p.description && (
                 <div className="mt-0.5 line-clamp-1 text-[12px] text-[var(--ink-400)]">
                   {p.description}
@@ -236,12 +242,11 @@ export function Field({
 export function Th({
   children,
   className = "",
-}: {
-  children: React.ReactNode;
-  className?: string;
-}) {
+  ...rest
+}: React.ThHTMLAttributes<HTMLTableCellElement>) {
   return (
     <th
+      {...rest}
       className={`px-5 py-2 font-sans text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--ink-600)] ${className}`}
     >
       {children}
@@ -252,11 +257,13 @@ export function Th({
 export function Td({
   children,
   className = "",
-}: {
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return <td className={`px-5 py-3 align-top ${className}`}>{children}</td>;
+  ...rest
+}: React.TdHTMLAttributes<HTMLTableCellElement>) {
+  return (
+    <td {...rest} className={`px-5 py-3 align-top ${className}`}>
+      {children}
+    </td>
+  );
 }
 
 export function InlineError({ children }: { children: React.ReactNode }) {

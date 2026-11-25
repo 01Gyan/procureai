@@ -1,6 +1,26 @@
 # ProcureAI 2.0 — Roadmap
 
-_Last updated: 2026-11-21_
+_Last updated: 2026-11-22 — added Kaya Grand Challenge alignment section._
+
+## Kaya AI Grand Challenge alignment
+
+The project's north star is the Kaya AI Grand Challenge. Requirements,
+architectural decisions (MCP, shared output envelope, shared intelligence,
+private/offline deployment) and the compliance-gap assessment template live
+in **[docs/KAYA_CHALLENGE.md](KAYA_CHALLENGE.md)** — single source of truth.
+
+**Next planning activity (not started):** run the Kaya Compliance and
+Capability Gap Assessment per the template in `docs/KAYA_CHALLENGE.md §6`.
+Classify every existing module (BidLevel, Matching, SpecCheck, RiskGraph,
+DecisionTrace, Anomaly, Review) and every missing specialist (Lead-time
+prediction, Alternative Finder, Vendor Discovery, Vendor Trust, MCP
+interoperability, Offline deployment, Persistent execution, Multimodal
+processing, Benchmarking) as **Keep / Improve / Extend / Build**, record
+severity + evidence + dependencies + effort, and separate
+hackathon-critical from post-hackathon items.
+
+Do NOT begin implementation of the gap assessment, MCP server, or offline
+deployment from this roadmap entry alone — a dedicated session is required.
 
 ## Deadline policy
 
@@ -8,7 +28,9 @@ _Last updated: 2026-11-21_
   initial deployment.
 - **1 – 5 December 2026** — Post-deployment testing and stabilization.
 
-These dates are **fixed**. Scope flexes before the dates do; see "Priorities" below.
+These dates are **fixed**. Scope flexes before the dates do; see "Priorities" below. Kaya
+scope items that were not in the original roadmap must be triaged against the 30 Nov
+deadline during the gap assessment; depth > breadth.
 
 ## Priorities
 
