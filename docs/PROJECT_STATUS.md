@@ -1,6 +1,6 @@
 # ProcureAI 2.0 — Project Status
 
-_Living document. Updated after every substantial task. Last update: 2026-11-26 (Cross-origin CSRF fix — `POST /auth/login` now returns 200 + `{"csrf_token":...}`; `GET /auth/me` returns the same HMAC; CSRF middleware validates the header against the session-nonce HMAC and no longer requires the cookie; frontend keeps the token in memory, populates it from login + whoami, clears on logout / 401; same-origin dev still falls back to the cookie. Backend 263/0 (was 257, +6 new CSRF tests), frontend 80/80 (was 73, +7 new), `vite build` green 449 kB JS / 132 kB gz)._
+_Living document. Updated after every substantial task. Last update: 2026-11-26 (Production deployment — Render backend + Vercel frontend LIVE on commit `e2682e5`; login + create-project + refresh + logout + post-logout redirect all **`manually-tested`** in a real browser; health and DB health both green. Auth automated-tested baseline unchanged: backend 263/0, frontend 80/80. No security audit / pen-test / full E2E performed — see §Known limitations)._
 
 **This is the single mandatory progress-tracking file.** `README.md`, `CLAUDE.md`,
 `CHANGELOG.md`, `docs/DEVELOPMENT_LOG.md` and `docs/ROADMAP.md` are updated only when a
@@ -957,6 +957,54 @@ The committed template at [backend/.env.example](../backend/.env.example) was an
 - password + session-secret placeholder guard: **PASS** (no real secrets).
 
 Not claimed: no runtime "boot the app with this file and confirm the cookie flow" check. The validation is key-parity + placeholder-only. `backend/.env` was not read, not modified.
+
+### 🟢 Production deployment — manual verification (`manually-tested` 2026-11-26)
+
+First production deployment is **LIVE** on the commit that carries the cross-origin CSRF fix.
+
+**Deployment coordinates:**
+- Backend: Render — `https://procureai-nx5e.onrender.com`, status **Live** for commit **`e2682e5`**.
+- Frontend: Vercel — `https://procureai-neon.vercel.app`, Vite build served through Vercel's static host with `frontend/vercel.json` SPA rewrite.
+- Database: Neon (pooled Postgres connection string in Render env).
+
+**Manual browser verification performed in a real session on 2026-11-26** (each item observed in Chrome DevTools or on-screen — not scripted):
+
+| # | Check | Observed result |
+|---|---|---|
+| 1 | `GET /health` on the Render URL | `{"status":"ok","app_env":"production"}` — confirms `APP_ENV=production` is set and the service is reachable. |
+| 2 | `GET /health/db` on the Render URL | `{"status":"ok","database":"ok"}` — confirms `DATABASE_URL` reaches Neon without leaking the DB name. |
+| 3 | Vercel login flow | Credentials accepted; redirect to `/dashboard` completed. |
+| 4 | Project creation after login | Smoke-test project `Deployment Smoke Test` created, assigned id **`62d5c60b`**. Confirms cross-origin CSRF fix is in effect in production (the pre-fix 403 would block this). |
+| 5 | Ctrl+R (hard refresh) on `/dashboard` | Session survived refresh; the new project was still listed. Confirms `AuthGate` → `/auth/me` restores both identity and in-memory CSRF token on page reload. |
+| 6 | Logout | Returned to the login page with session cookies cleared (Render-origin cookies removed per browser cookie inspector). |
+| 7 | Direct navigation to `/projects` after logout | Redirected to `/login` — confirms the gated router + 401 → redirect chain is intact in production. |
+
+These are the ONLY checks performed on the live deployment this turn. Scope stays narrow by design.
+
+**Clear distinction from automated results** (unchanged by this entry):
+- Backend automated-tested baseline: **263 passed, 0 failed** (`pytest -q`, 1 pre-existing Starlette warning). Does NOT run against the live DB or cross-origin cookies.
+- Frontend automated-tested baseline: **80 passed, 0 failed** (`vitest run`). Does NOT exercise the Vercel ↔ Render pair.
+- Production build: `vite build` → `449 kB JS / 132 kB gz`. Does NOT exercise runtime behaviour.
+- The manual checks above are evidence of the live stack's behaviour in a single browser session — nothing more.
+
+**NOT performed, NOT claimed:**
+- No security audit, no penetration test.
+- No full product E2E (matching, SpecCheck, Anomaly, RiskGraph, DecisionTrace, BidLevel, Review & Approval, Evidence Viewer) exercised against the live backend. Only the auth + project-create smoke path was walked.
+- No cross-browser check (Firefox, Safari) — Chrome only.
+- No stress / load test, no cold-start-timing characterisation.
+- No verification of document upload, extract, parse, or the 410 ephemeral-storage failure mode on the live stack.
+- No deployed MCP client attached — MCP remains local-only.
+
+**Known limitations surviving this deployment** (not regressions — explicit scope decisions):
+- **Render Free ephemeral file storage**: container filesystem is wiped on every cold start / redeploy. `Document` rows and all derived data (BOQ/quote items, matches, SpecCheck rows, review decisions) survive in Neon; raw uploaded PDFs do not. The Evidence Viewer, Extract, and Parse endpoints return HTTP 410 `file_missing_after_restart` so the UI can prompt a re-upload. Fix path (Option 1 or 2 in the earlier storage-persistence slice) not taken for V1.
+- **No login rate limiting**: `/auth/login` is unthrottled against credential stuffing. Operational mitigation only — the Render URL is unlisted during the demo window. Server-side rate limiting is a post-V1 item.
+- **Shared-credential model**: five numbered accounts, no per-user audit trail beyond the stored `reviewer` column; `identity_verified=true` means "a valid signed session wrote this", not "person X approved".
+- **Session is stateless**: a stolen cookie is valid until TTL (default 8 h). Revocation = rotate `PROCUREAI_SESSION_SECRET`, which invalidates every active session at once.
+- **No HSTS / CSP headers** emitted by the app — TLS terminates at the ingress; browser security relies on Render / Vercel defaults.
+- **`pip-audit` output is a point-in-time snapshot** (2026-11-25, clean). Advisory DB coverage is not exhaustive; a vulnerability indexed tomorrow is invisible today.
+- **npm dev-toolchain findings** (7, all in `vitest`/`vite@5.4.21`/`esbuild`/`tinypool`/`@vitest/ui`): unchanged. Not shipped in the production bundle; developer-workstation risk only.
+
+**Scope boundaries respected:** code / tests / dependencies / migrations / `.env` / deployment settings untouched this turn. Doc-only update.
 
 ### 🟢 Cross-origin CSRF fix — body-delivered token + header-only validation (2026-11-26)
 
