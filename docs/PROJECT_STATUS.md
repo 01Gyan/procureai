@@ -1,6 +1,6 @@
 # ProcureAI 2.0 — Project Status
 
-_Living document. Updated after every substantial task. Last update: 2026-11-26 (Production deployment — Render backend + Vercel frontend LIVE on commit `e2682e5`; login + create-project + refresh + logout + post-logout redirect all **`manually-tested`** in a real browser; health and DB health both green. Auth automated-tested baseline unchanged: backend 263/0, frontend 80/80. No security audit / pen-test / full E2E performed — see §Known limitations)._
+_Living document. Updated after every substantial task. Last update: 2026-11-26 (Projects list Action column — Edit + Delete added; backend gains `PUT /projects/{id}` and `DELETE /projects/{id}` with a dependency-count guard that refuses hard delete when the project still has documents / items / matches / compliance checks / anomaly flags / reviews; CORS now allows PUT; frontend shows pre-populated Edit dialog and a named-confirmation Delete dialog with the 409 counts surfaced. Backend 270/0 (was 263, +7), frontend 86/86 (was 80, +6), `vite build` green 455 kB JS / 133 kB gz)._
 
 **This is the single mandatory progress-tracking file.** `README.md`, `CLAUDE.md`,
 `CHANGELOG.md`, `docs/DEVELOPMENT_LOG.md` and `docs/ROADMAP.md` are updated only when a
@@ -957,6 +957,34 @@ The committed template at [backend/.env.example](../backend/.env.example) was an
 - password + session-secret placeholder guard: **PASS** (no real secrets).
 
 Not claimed: no runtime "boot the app with this file and confirm the cookie flow" check. The validation is key-parity + placeholder-only. `backend/.env` was not read, not modified.
+
+### 🟢 Projects list — Action column (Edit + Delete) (`automated-tested` 2026-11-26)
+
+Adds an Action column to the Projects table with per-row **Edit** and **Delete** flows.
+
+**Backend:**
+- [backend/app/schemas/project.py](../backend/app/schemas/project.py) — new `ProjectUpdate` (status required, description optional, min/max unchanged).
+- [backend/app/api/projects.py](../backend/app/api/projects.py) — `PUT /projects/{id}` (full update) + `DELETE /projects/{id}` with a **dependency guard**: counts rows in `document`, `boq_item`, `quote_item`, `item_match`, `compliance_check`, `anomaly_flag`, `review` for the project; if any count is non-zero, refuses with **HTTP 409 `project_has_dependent_data`** and returns `dependent_counts` in the detail body. Only truly empty projects can be hard-deleted. Rationale: every child table declares `ondelete=CASCADE` at the DB layer and `Project.documents` has `cascade="all, delete-orphan"` at the ORM layer, so an unguarded delete would silently wipe documents (including on-disk files via orphaned storage_refs), parsed items, matches, SpecCheck, anomaly flags, and reviewer decisions. The Edit flow still allows retiring a project via `status=archived`.
+- [backend/app/main.py](../backend/app/main.py) — CORS `allow_methods` adds `PUT`.
+- [backend/tests/test_projects.py](../backend/tests/test_projects.py) — 7 new tests: update happy path / 404 / 401; delete-empty 204 / delete-with-documents 409 / 404 / 401.
+
+**Frontend:**
+- [frontend/src/lib/api.ts](../frontend/src/lib/api.ts) — `ProjectUpdate` type + `updateProject(id, payload)` (PUT) + `deleteProject(id)` (DELETE). Both inherit the existing CSRF + session handling.
+- [frontend/src/pages/Projects.tsx](../frontend/src/pages/Projects.tsx) — Action column with per-row Edit + Delete buttons; `EditProjectDialog` pre-populated from the row (name / description / status) and saves via React Query mutation; `DeleteProjectDialog` names the project in bold and surfaces the 409 `dependent_counts` back to the reviewer with a pointer to Archive-instead. On success the mutation invalidates the `["projects"]` query and emits a toast-style event handled by `RowActionFeedback`. Esc + backdrop close both dialogs. Design system reused — `Panel`, `PanelHeader`, `PanelBody`, `Button`, `Field`, `InlineError`, `InlineSuccess`.
+- [frontend/src/pages/Projects.actions.test.tsx](../frontend/src/pages/Projects.actions.test.tsx) — 6 new tests: Edit happy path (pre-population + save + list refresh + feedback) + Edit error; Delete happy path + Cancel + 409 dependent-data message + 401 handling.
+
+**Security + auth:** both routes stay under `include_router(..., dependencies=[Depends(require_session)])` at [backend/app/main.py:117](../backend/app/main.py:117); both POST/PUT/DELETE requests pass through CSRF middleware. Unauthorised `PUT` / `DELETE` → 401 (covered by the two `*_requires_auth` tests).
+
+**Tests + results (2026-11-26):**
+- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_projects.py -q` → **12 passed, 1.30 s**.
+- `cd backend && .venv/Scripts/python.exe -m pytest -q` → **270 passed, 1 pre-existing warning, 21.04 s** (was 263; +7; zero regressions).
+- `cd frontend && node_modules/.bin/vitest run src/pages/Projects.actions.test.tsx` → **6 passed, 1.27 s**.
+- `cd frontend && npm test` → **86 passed / 86 across 15 test files, 14.97 s** (was 80; +6).
+- `cd frontend && npm run build` → **exit 0**, `✓ 1659 modules transformed, built in 8.20 s`. Output: `dist/assets/index-*.js 455.22 kB (gz 133.54 kB)` (was 449 kB / 132 kB; +6 kB from the two dialogs).
+
+**Not performed:** no production browser round-trip against the live Vercel ↔ Render pair this turn. No live project was modified or deleted (the task's "do not modify existing production project data" rule honoured — only automated tests exercised the code paths against a transient test DB). Archive-via-Edit was NOT exercised against live data either.
+
+**Rules respected:** no new dependency, no migration, no `.env` change, no server start, no Git operation.
 
 ### 🟢 Production deployment — manual verification (`manually-tested` 2026-11-26)
 

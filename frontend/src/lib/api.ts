@@ -221,6 +221,31 @@ export function createProject(
   });
 }
 
+export interface ProjectUpdate {
+  name: string;
+  description: string | null;
+  status: ProjectStatus;
+}
+
+export function updateProject(
+  projectId: string,
+  payload: ProjectUpdate,
+  signal?: AbortSignal,
+): Promise<Project> {
+  return apiRequest<Project>(`/projects/${projectId}`, {
+    method: "PUT",
+    json: payload,
+    signal,
+  });
+}
+
+export function deleteProject(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  return apiRequest<void>(`/projects/${projectId}`, { method: "DELETE", signal });
+}
+
 // ---- Supplier ----
 
 export interface Supplier {

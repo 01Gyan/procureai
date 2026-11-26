@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { FolderKanban } from "lucide-react";
+import { FolderKanban, X } from "lucide-react";
 
 import PageHeader from "@/components/ui/page-header";
 import { Panel, PanelHeader, PanelBody } from "@/components/ui/panel";
@@ -10,11 +10,14 @@ import EmptyState from "@/components/common/EmptyState";
 import { Button } from "@/components/ui/button";
 import {
   createProject,
+  deleteProject,
   listProjects,
+  updateProject,
   ApiError,
   type Project,
   type ProjectCreate,
   type ProjectStatus,
+  type ProjectUpdate,
 } from "@/lib/api";
 import { formatDateTime, projectStatusToKind, shortId } from "@/lib/format";
 
@@ -101,6 +104,7 @@ export default function Projects() {
             ) : (
               <ProjectTable projects={projects} />
             )}
+            <RowActionFeedback />
           </PanelBody>
         </Panel>
 
@@ -165,49 +169,346 @@ export default function Projects() {
   );
 }
 
-function ProjectTable({ projects }: { projects: Project[] }) {
+// Row-level feedback (success/error) is published as DOM events so this stays
+// out of the parent's state shape while keeping the ProjectTable self-contained.
+const ROW_ACTION_EVENT = "procureai:project-action";
+type RowActionKind = "edit-success" | "delete-success" | "edit-error" | "delete-error";
+interface RowActionEvent { kind: RowActionKind; projectName: string; detail?: string }
+function emitRowAction(ev: RowActionEvent) {
+  window.dispatchEvent(new CustomEvent(ROW_ACTION_EVENT, { detail: ev }));
+}
+
+function RowActionFeedback() {
+  const [msg, setMsg] = useState<RowActionEvent | null>(null);
+  useEffect(() => {
+    function on(e: Event) {
+      setMsg((e as CustomEvent<RowActionEvent>).detail);
+      const t = setTimeout(() => setMsg(null), 6000);
+      return () => clearTimeout(t);
+    }
+    window.addEventListener(ROW_ACTION_EVENT, on);
+    return () => window.removeEventListener(ROW_ACTION_EVENT, on);
+  }, []);
+  if (!msg) return null;
+  const isErr = msg.kind.endsWith("-error");
+  const text =
+    msg.kind === "edit-success" ? `Updated: ${msg.projectName}` :
+    msg.kind === "delete-success" ? `Deleted: ${msg.projectName}` :
+    `${msg.kind === "edit-error" ? "Edit failed" : "Delete blocked"} — ${msg.projectName}${msg.detail ? ` · ${msg.detail}` : ""}`;
   return (
-    <table className="w-full border-collapse text-[13px]">
-      <thead>
-        <tr className="border-b border-[var(--rule)] text-left">
-          <Th className="w-[15%]">ID</Th>
-          <Th>NAME</Th>
-          <Th className="w-[15%]">STATUS</Th>
-          <Th className="w-[25%] text-right">CREATED</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {projects.map((p) => (
-          <tr
-            key={p.id}
-            className="border-b border-[var(--rule)] last:border-b-0 hover:bg-[var(--surface-sunk)]"
-          >
-            <Td className="font-mono text-[12px] text-[var(--ink-600)] tabular-nums">
-              {shortId(p.id)}
-            </Td>
-            <Td>
-              <Link
-                to={`/projects/${p.id}`}
-                className="font-medium text-[var(--ink-900)] underline-offset-4 hover:underline hover:text-[var(--accent)]"
-              >
-                {p.name}
-              </Link>
-              {p.description && (
-                <div className="mt-0.5 line-clamp-1 text-[12px] text-[var(--ink-400)]">
-                  {p.description}
-                </div>
-              )}
-            </Td>
-            <Td>
-              <StatusPill kind={projectStatusToKind(p.status)}>{p.status}</StatusPill>
-            </Td>
-            <Td className="text-right font-mono text-[12px] tabular-nums text-[var(--ink-600)]">
-              {formatDateTime(p.created_at)}
-            </Td>
+    <div className="px-5 py-3" data-testid="row-action-feedback">
+      {isErr ? <InlineError>{text}</InlineError> : <InlineSuccess>{text}</InlineSuccess>}
+    </div>
+  );
+}
+
+function ProjectTable({ projects }: { projects: Project[] }) {
+  const [editTarget, setEditTarget] = useState<Project | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
+  return (
+    <>
+      <table className="w-full border-collapse text-[13px]">
+        <thead>
+          <tr className="border-b border-[var(--rule)] text-left">
+            <Th className="w-[12%]">ID</Th>
+            <Th>NAME</Th>
+            <Th className="w-[13%]">STATUS</Th>
+            <Th className="w-[20%] text-right">CREATED</Th>
+            <Th className="w-[15%] text-right">ACTION</Th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {projects.map((p) => (
+            <tr
+              key={p.id}
+              data-testid={`project-row-${p.id}`}
+              className="border-b border-[var(--rule)] last:border-b-0 hover:bg-[var(--surface-sunk)]"
+            >
+              <Td className="font-mono text-[12px] text-[var(--ink-600)] tabular-nums">
+                {shortId(p.id)}
+              </Td>
+              <Td>
+                <Link
+                  to={`/projects/${p.id}`}
+                  className="font-medium text-[var(--ink-900)] underline-offset-4 hover:underline hover:text-[var(--accent)]"
+                >
+                  {p.name}
+                </Link>
+                {p.description && (
+                  <div className="mt-0.5 line-clamp-1 text-[12px] text-[var(--ink-400)]">
+                    {p.description}
+                  </div>
+                )}
+              </Td>
+              <Td>
+                <StatusPill kind={projectStatusToKind(p.status)}>{p.status}</StatusPill>
+              </Td>
+              <Td className="text-right font-mono text-[12px] tabular-nums text-[var(--ink-600)]">
+                {formatDateTime(p.created_at)}
+              </Td>
+              <Td className="text-right">
+                <div className="inline-flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setEditTarget(p)}
+                    data-testid={`project-edit-${p.id}`}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setDeleteTarget(p)}
+                    data-testid={`project-delete-${p.id}`}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              </Td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {editTarget && (
+        <EditProjectDialog
+          project={editTarget}
+          onClose={() => setEditTarget(null)}
+        />
+      )}
+      {deleteTarget && (
+        <DeleteProjectDialog
+          project={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+        />
+      )}
+    </>
+  );
+}
+
+function DialogShell({
+  title,
+  onClose,
+  children,
+  testid,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+  testid: string;
+}) {
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      data-testid={testid}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--ink-900)]/60 p-6"
+      onClick={onClose}
+    >
+      <div className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+        <Panel>
+          <PanelHeader
+            label={title}
+            meta={
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close dialog"
+                data-testid={`${testid}-close`}
+                className="rounded-[2px] p-1 text-[var(--ink-600)] hover:bg-[var(--surface-sunk)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            }
+          />
+          <PanelBody>{children}</PanelBody>
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+function EditProjectDialog({
+  project,
+  onClose,
+}: {
+  project: Project;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(project.name);
+  const [description, setDescription] = useState(project.description ?? "");
+  const [status, setStatus] = useState<ProjectStatus>(project.status as ProjectStatus);
+  const [err, setErr] = useState<string | null>(null);
+  const mut = useMutation<Project, Error, ProjectUpdate>({
+    mutationFn: (payload) => updateProject(project.id, payload),
+    onSuccess: (p) => {
+      emitRowAction({ kind: "edit-success", projectName: p.name });
+      void qc.invalidateQueries({ queryKey: ["projects"] });
+      onClose();
+    },
+    onError: (e) => {
+      const msg = e instanceof ApiError ? `${e.status} · ${e.message}` : e.message;
+      setErr(msg);
+    },
+  });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setErr("Name is required.");
+      return;
+    }
+    setErr(null);
+    mut.mutate({
+      name: trimmed,
+      description: description.trim() ? description.trim() : null,
+      status,
+    });
+  }
+
+  return (
+    <DialogShell title="EDIT PROJECT" onClose={onClose} testid="project-edit-dialog">
+      <form onSubmit={submit} className="space-y-4" noValidate>
+        <Field label="NAME" htmlFor="edit-name" required>
+          <input
+            id="edit-name"
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={200}
+            autoFocus
+            className={fieldClass}
+            disabled={mut.isPending}
+            data-testid="project-edit-name"
+          />
+        </Field>
+        <Field label="DESCRIPTION" htmlFor="edit-description">
+          <textarea
+            id="edit-description"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            rows={3}
+            maxLength={10_000}
+            className={fieldClass}
+            disabled={mut.isPending}
+            data-testid="project-edit-description"
+          />
+        </Field>
+        <Field label="STATUS" htmlFor="edit-status">
+          <select
+            id="edit-status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value as ProjectStatus)}
+            className={fieldClass}
+            disabled={mut.isPending}
+            data-testid="project-edit-status"
+          >
+            {STATUS_OPTIONS.map((s) => (
+              <option key={s} value={s}>
+                {s.replace("_", " ")}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {err && <InlineError>{err}</InlineError>}
+        <div className="flex items-center gap-2">
+          <Button type="submit" disabled={mut.isPending} data-testid="project-edit-save">
+            {mut.isPending ? "Saving…" : "Save changes"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onClose}
+            disabled={mut.isPending}
+            data-testid="project-edit-cancel"
+          >
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </DialogShell>
+  );
+}
+
+function DeleteProjectDialog({
+  project,
+  onClose,
+}: {
+  project: Project;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [err, setErr] = useState<string | null>(null);
+  const mut = useMutation<void, Error, void>({
+    mutationFn: () => deleteProject(project.id),
+    onSuccess: () => {
+      emitRowAction({ kind: "delete-success", projectName: project.name });
+      void qc.invalidateQueries({ queryKey: ["projects"] });
+      onClose();
+    },
+    onError: (e) => {
+      // 409 carries a structured body with dependent counts — surface them
+      // honestly so the user understands why delete is refused.
+      if (e instanceof ApiError && e.status === 409) {
+        const body = e.body as { detail?: { dependent_counts?: Record<string, number> } } | undefined;
+        const counts = body?.detail?.dependent_counts;
+        const parts = counts ? Object.entries(counts).map(([k, v]) => `${k}: ${v}`) : [];
+        const detail = parts.length ? `has ${parts.join(", ")}` : "has dependent data";
+        setErr(`Cannot delete — project ${detail}. Archive it instead (Edit → status = archived) or remove its documents first.`);
+        emitRowAction({ kind: "delete-error", projectName: project.name, detail });
+        return;
+      }
+      const msg = e instanceof ApiError ? `${e.status} · ${e.message}` : e.message;
+      setErr(msg);
+      emitRowAction({ kind: "delete-error", projectName: project.name, detail: msg });
+    },
+  });
+
+  return (
+    <DialogShell title="DELETE PROJECT" onClose={onClose} testid="project-delete-dialog">
+      <div className="space-y-4">
+        <p className="text-[13px] text-[var(--ink-900)]">
+          Delete <span className="font-mono font-medium">{project.name}</span>?
+          <span className="mt-1 block text-[12px] text-[var(--ink-600)]">
+            This cannot be undone. If the project has documents, item matches, SpecCheck
+            rows, anomaly flags, or reviewer decisions, deletion is refused — archive it
+            instead to retire safely.
+          </span>
+        </p>
+        {err && <InlineError>{err}</InlineError>}
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            onClick={() => mut.mutate()}
+            disabled={mut.isPending}
+            data-testid="project-delete-confirm"
+          >
+            {mut.isPending ? "Deleting…" : "Delete"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onClose}
+            disabled={mut.isPending}
+            data-testid="project-delete-cancel"
+          >
+            Cancel
+          </Button>
+        </div>
+      </div>
+    </DialogShell>
   );
 }
 

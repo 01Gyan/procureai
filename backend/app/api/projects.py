@@ -16,7 +16,11 @@ from app.models.supplier import Supplier
 from app.schemas.bidlevel import BidLevelResponse
 from app.schemas.document import DocumentSummary
 from app.schemas.items import BoqItemRead, QuoteItemRead
-from app.schemas.project import ProjectCreate, ProjectRead
+from app.models.anomaly_flag import AnomalyFlag
+from app.models.compliance_check import ComplianceCheck
+from app.models.item_match import ItemMatch
+from app.models.review import Review
+from app.schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
 from app.services.bidlevel import compute_bidlevel
 from app.storage import DocumentStore, get_document_store
 
@@ -40,6 +44,87 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> Pro
 def list_projects(db: Session = Depends(get_db)) -> list[Project]:
     rows = db.scalars(select(Project).order_by(Project.created_at.desc())).all()
     return list(rows)
+
+
+@router.put("/{project_id}", response_model=ProjectRead)
+def update_project(
+    project_id: uuid.UUID,
+    payload: ProjectUpdate,
+    db: Session = Depends(get_db),
+) -> Project:
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Project {project_id} not found.",
+        )
+    project.name = payload.name
+    project.description = payload.description
+    project.status = payload.status.value
+    db.commit()
+    db.refresh(project)
+    return project
+
+
+# Child tables that would cascade-delete if we allowed an unguarded project delete.
+# Count them all; refuse deletion if any row exists so we never silently drop
+# documents, parsed items, matches, compliance checks, anomaly flags, or
+# reviewer decisions. Archive (status=archived) is the retire-safely path.
+_PROJECT_DEPENDENTS: tuple[tuple[str, type], ...] = (
+    ("documents", Document),
+    ("boq_items", BoqItem),
+    ("quote_items", QuoteItem),
+    ("item_matches", ItemMatch),
+    ("compliance_checks", ComplianceCheck),
+    ("anomaly_flags", AnomalyFlag),
+    ("reviews", Review),
+)
+
+
+@router.delete(
+    "/{project_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        204: {"description": "Project row deleted (no dependent data existed)."},
+        404: {"description": "Project not found."},
+        409: {"description": "Project has dependent data; archive instead or delete the data first."},
+    },
+)
+def delete_project(
+    project_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> None:
+    from sqlalchemy import func
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Project {project_id} not found.",
+        )
+    counts: dict[str, int] = {}
+    for label, model in _PROJECT_DEPENDENTS:
+        n = db.scalar(
+            select(func.count()).select_from(model).where(model.project_id == project_id)
+        ) or 0
+        if n:
+            counts[label] = int(n)
+    if counts:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "project_has_dependent_data",
+                "message": (
+                    "Refusing to delete: cascading would silently drop the listed "
+                    "records. Archive the project (status=archived) or remove its "
+                    "documents/data first."
+                ),
+                "dependent_counts": counts,
+            },
+        )
+    db.delete(project)
+    db.commit()
+    return None
 
 
 @router.get(

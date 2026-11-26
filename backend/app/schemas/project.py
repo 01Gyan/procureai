@@ -14,6 +14,12 @@ class ProjectCreate(BaseModel):
     status: ProjectStatus | None = None
 
 
+class ProjectUpdate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=10_000)
+    status: ProjectStatus
+
+
 class ProjectRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

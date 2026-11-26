@@ -41,3 +41,81 @@ def test_list_projects_includes_created(client):
     names = [p["name"] for p in resp.json()]
     assert "Alpha" in names
     assert "Bravo" in names
+
+
+# ---- PUT /projects/{id} ----------------------------------------------------
+
+
+def test_update_project_happy_path(client):
+    r = client.post("/projects", json={"name": "to-edit"})
+    pid = r.json()["id"]
+    resp = client.put(
+        f"/projects/{pid}",
+        json={
+            "name": "edited-name",
+            "description": "now has notes",
+            "status": "in_review",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["name"] == "edited-name"
+    assert body["description"] == "now has notes"
+    assert body["status"] == "in_review"
+
+
+def test_update_project_404(client):
+    resp = client.put(
+        "/projects/00000000-0000-0000-0000-000000000000",
+        json={"name": "x", "description": None, "status": "draft"},
+    )
+    assert resp.status_code == 404
+
+
+def test_update_project_requires_auth(anonymous_client):
+    r = anonymous_client.put(
+        "/projects/00000000-0000-0000-0000-000000000000",
+        json={"name": "x", "description": None, "status": "draft"},
+    )
+    assert r.status_code == 401
+
+
+# ---- DELETE /projects/{id} -------------------------------------------------
+
+
+def test_delete_empty_project_returns_204_and_removes_row(client, db_session):
+    from uuid import UUID
+    from app.models.project import Project
+
+    r = client.post("/projects", json={"name": "to-delete-empty"})
+    pid = r.json()["id"]
+    resp = client.delete(f"/projects/{pid}")
+    assert resp.status_code == 204
+    assert db_session.get(Project, UUID(pid)) is None
+
+
+def test_delete_project_with_documents_is_blocked_409(client, storage_root):
+    r = client.post("/projects", json={"name": "to-delete-with-docs"})
+    pid = r.json()["id"]
+    # Attach a document so the dependency guard fires.
+    up = client.post(
+        "/documents",
+        data={"project_id": pid, "type": "boq"},
+        files={"file": ("boq.pdf", b"%PDF-1.4 fake", "application/pdf")},
+    )
+    assert up.status_code == 201, up.text
+    resp = client.delete(f"/projects/{pid}")
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert detail["code"] == "project_has_dependent_data"
+    assert detail["dependent_counts"].get("documents") == 1
+
+
+def test_delete_project_404(client):
+    resp = client.delete("/projects/00000000-0000-0000-0000-000000000000")
+    assert resp.status_code == 404
+
+
+def test_delete_project_requires_auth(anonymous_client):
+    r = anonymous_client.delete("/projects/00000000-0000-0000-0000-000000000000")
+    assert r.status_code == 401
