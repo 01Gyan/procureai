@@ -1,0 +1,112 @@
+# ProcureAI 2.0 — self-hosted compose stack.
+#
+# Services:
+#   postgres        — PostgreSQL 18 (persistent volume)
+#   backend-migrate — runs `alembic upgrade head` once, then exits
+#   backend         — FastAPI (uvicorn) on :8000 inside the network, :8000 on host
+#   frontend        — nginx:alpine serving the Vite SPA + reverse-proxying /api to backend
+#
+# Required env (set in a project-root `.env`, git-ignored):
+#   POSTGRES_PASSWORD           — Postgres password for the `procureai` role.
+#   PROCUREAI_SESSION_SECRET    — HMAC key; generate with:
+#                                   python -c "import secrets; print(secrets.token_urlsafe(64))"
+#   PROCUREAI_USER_1_USERNAME / PROCUREAI_USER_1_PASSWORD  — at least one account.
+#
+# Bring-up:
+#   docker compose up --build
+#
+# None of these services talks to the public internet at runtime.
+# See docs/OFFLINE_DEPLOYMENT.md for the network-isolation test procedure.
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: procureai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: procureai
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U procureai -d procureai"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # Host port only exposed on loopback; change to a real interface if you
+    # want external DB clients to connect.
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+    restart: unless-stopped
+
+  backend-migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://procureai:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/procureai
+      # Alembic env.py uses Settings.credentials() only when the backend
+      # boots; migrations themselves don't need auth, but Settings parses
+      # every env it sees, so pass the session secret through so
+      # `get_settings()` doesn't fail on a half-configured slot.
+      PROCUREAI_SESSION_SECRET: ${PROCUREAI_SESSION_SECRET:?set PROCUREAI_SESSION_SECRET in .env}
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    depends_on:
+      backend-migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8000"
+      DATABASE_URL: postgresql+psycopg://procureai:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/procureai
+      # Same origin via nginx proxy; override if you expose the frontend elsewhere.
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:${FRONTEND_HOST_PORT:-8080}}
+      STORAGE_ROOT: /var/data/procureai
+      PROCUREAI_SESSION_SECRET: ${PROCUREAI_SESSION_SECRET:?set PROCUREAI_SESSION_SECRET in .env}
+      PROCUREAI_SESSION_TTL_SECONDS: ${PROCUREAI_SESSION_TTL_SECONDS:-28800}
+      # At least one account slot MUST be filled or the backend refuses logins.
+      PROCUREAI_USER_1_USERNAME: ${PROCUREAI_USER_1_USERNAME:?set PROCUREAI_USER_1_USERNAME in .env}
+      PROCUREAI_USER_1_PASSWORD: ${PROCUREAI_USER_1_PASSWORD:?set PROCUREAI_USER_1_PASSWORD in .env}
+      # Slots 2–5 are optional; leave unset if unused (Settings treats both
+      # empty as "slot unused" and skips silently).
+      PROCUREAI_USER_2_USERNAME: ${PROCUREAI_USER_2_USERNAME:-}
+      PROCUREAI_USER_2_PASSWORD: ${PROCUREAI_USER_2_PASSWORD:-}
+      PROCUREAI_USER_3_USERNAME: ${PROCUREAI_USER_3_USERNAME:-}
+      PROCUREAI_USER_3_PASSWORD: ${PROCUREAI_USER_3_PASSWORD:-}
+      PROCUREAI_USER_4_USERNAME: ${PROCUREAI_USER_4_USERNAME:-}
+      PROCUREAI_USER_4_PASSWORD: ${PROCUREAI_USER_4_PASSWORD:-}
+      PROCUREAI_USER_5_USERNAME: ${PROCUREAI_USER_5_USERNAME:-}
+      PROCUREAI_USER_5_PASSWORD: ${PROCUREAI_USER_5_PASSWORD:-}
+    volumes:
+      - storage-data:/var/data/procureai
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        # Same-origin traffic via the nginx /api reverse proxy.
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-8080}:80"
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  storage-data:

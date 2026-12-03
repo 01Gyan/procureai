@@ -282,6 +282,12 @@ export interface WhoAmI {
   username: string;
   csrf_token: string;
   shared_credential_warning: string;
+  // Populated ONLY on V2 (DB-backed) sessions. V1 legacy sessions omit
+  // these fields entirely (the backend uses response_model_exclude_none),
+  // so existing V1 call-sites that read only username/csrf_token keep
+  // working unchanged.
+  role?: string | null;
+  organization_id?: string | null;
 }
 
 export interface LoginResponse {
@@ -292,6 +298,153 @@ export async function login(username: string, password: string): Promise<void> {
   const resp = await apiRequest<LoginResponse>("/auth/login", {
     method: "POST",
     json: { username, password },
+  });
+  csrfToken = resp?.csrf_token ?? null;
+}
+
+// ---- Platform Admin (T31 MVP-3 Phase 3.6a) ----
+// Public helper used BEFORE the admin can authenticate: resolves the
+// single Platform organization UUID so AdminLogin can POST it to
+// /auth/login/org. The backend endpoint is rate-limited and returns 503
+// if zero or more than one platform org exists — the caller must handle
+// those errors as they would any other ApiError.
+
+export interface PlatformOrgIdResponse {
+  organization_id: string;
+}
+
+export function getPlatformOrgId(
+  signal?: AbortSignal,
+): Promise<PlatformOrgIdResponse> {
+  return apiGet<PlatformOrgIdResponse>("/auth/platform-org-id", { signal });
+}
+
+// Admin stats (Phase 3.6b): dashboard aggregate counts. GET-only,
+// gated server-side by require_platform_super_admin. Counts follow
+// the approved rules — active-only, platform tenant excluded.
+
+export interface AdminStats {
+  organizations_total: number;
+  organizations_buyer: number;
+  organizations_supplier: number;
+  users_total: number;
+}
+
+export function getAdminStats(signal?: AbortSignal): Promise<AdminStats> {
+  return apiGet<AdminStats>("/admin/stats", { signal });
+}
+
+// ---- Platform Admin → Organizations (Phase 3.6c) ----
+// All six endpoints are gated server-side by require_platform_super_admin.
+// The client never sends status, id, role, membership or any other
+// privileged field — the backend's extra="forbid" schemas reject them.
+
+export type OrganizationKind = "buyer" | "supplier";
+export type OrganizationStatus = "active" | "suspended";
+
+export interface OrganizationSummary {
+  id: string;
+  name: string;
+  kind: string;
+  status: string;
+  created_at: string;
+}
+
+export interface OrganizationListResponse {
+  items: OrganizationSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface OrganizationListParams {
+  q?: string;
+  kind?: OrganizationKind;
+  status?: OrganizationStatus;
+  page?: number;
+  page_size?: number;
+}
+
+export function listOrganizations(
+  params: OrganizationListParams = {},
+  signal?: AbortSignal,
+): Promise<OrganizationListResponse> {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set("q", params.q);
+  if (params.kind) qs.set("kind", params.kind);
+  if (params.status) qs.set("status", params.status);
+  if (params.page) qs.set("page", String(params.page));
+  if (params.page_size) qs.set("page_size", String(params.page_size));
+  const suffix = qs.toString() ? `?${qs}` : "";
+  return apiGet<OrganizationListResponse>(
+    `/admin/organizations${suffix}`, { signal },
+  );
+}
+
+export function getOrganization(
+  organizationId: string, signal?: AbortSignal,
+): Promise<OrganizationSummary> {
+  return apiGet<OrganizationSummary>(
+    `/admin/organizations/${organizationId}`, { signal },
+  );
+}
+
+export interface OrganizationCreate {
+  name: string;
+  kind: OrganizationKind;
+}
+
+export function createOrganization(
+  payload: OrganizationCreate, signal?: AbortSignal,
+): Promise<OrganizationSummary> {
+  return apiRequest<OrganizationSummary>("/admin/organizations", {
+    method: "POST", json: payload, signal,
+  });
+}
+
+export function updateOrganization(
+  organizationId: string, name: string, signal?: AbortSignal,
+): Promise<OrganizationSummary> {
+  return apiRequest<OrganizationSummary>(
+    `/admin/organizations/${organizationId}`,
+    { method: "PATCH", json: { name }, signal },
+  );
+}
+
+export function suspendOrganization(
+  organizationId: string, signal?: AbortSignal,
+): Promise<OrganizationSummary> {
+  return apiRequest<OrganizationSummary>(
+    `/admin/organizations/${organizationId}/suspend`,
+    { method: "PATCH", signal },
+  );
+}
+
+export function activateOrganization(
+  organizationId: string, signal?: AbortSignal,
+): Promise<OrganizationSummary> {
+  return apiRequest<OrganizationSummary>(
+    `/admin/organizations/${organizationId}/activate`,
+    { method: "PATCH", signal },
+  );
+}
+
+// loginOrg: V2 DB-backed login. Body shape matches the backend's
+// LoginOrgRequest exactly (extra="forbid" rejects anything else). The
+// server derives the role from DB membership — the client MUST NOT
+// send a role, organization-kind, or any other privileged claim.
+// Session cookie is handled by apiRequest's credentials:"include"; the
+// CSRF token from the response body is stored only in module memory
+// (never localStorage / sessionStorage).
+export async function loginOrg(
+  email: string,
+  password: string,
+  organizationId: string,
+): Promise<void> {
+  const resp = await apiRequest<LoginResponse>("/auth/login/org", {
+    method: "POST",
+    json: { email, password, organization_id: organizationId },
   });
   csrfToken = resp?.csrf_token ?? null;
 }
@@ -344,6 +497,54 @@ export function uploadDocument(
     body: form,
     signal,
   });
+}
+
+/** Reviewer-explicit supplier linking for a quotation / RFQ document.
+ * Calls POST /documents/{id}/supplier. The backend validates document
+ * type, supplier existence and that parse-items has run. Never creates
+ * a supplier row. */
+export interface LinkSupplierResult {
+  document_id: string;
+  supplier_id: string;
+  supplier_name: string;
+  quote_items_updated: number;
+}
+
+export function linkDocumentSupplier(
+  documentId: string,
+  supplierId: string,
+  signal?: AbortSignal,
+): Promise<LinkSupplierResult> {
+  return apiRequest<LinkSupplierResult>(
+    `/documents/${documentId}/supplier`,
+    { method: "POST", json: { supplier_id: supplierId }, signal },
+  );
+}
+
+// ---- Attribute seeding ----
+// Populates BoqItem.attributes + QuoteItem.attributes for a project so
+// SpecCheck can evaluate them. Seeding ENABLES evaluation; it does NOT
+// establish compliance — the subsequent SpecCheck run decides.
+
+export interface AttributeSeedResult {
+  boq_updated: number;
+  quote_updated: number;
+  warnings: string[];
+}
+
+export function seedProjectAttributes(
+  projectId: string,
+  boqAttributes: File,
+  datasheets: File,
+  signal?: AbortSignal,
+): Promise<AttributeSeedResult> {
+  const form = new FormData();
+  form.append("boq_attributes", boqAttributes);
+  form.append("datasheets", datasheets);
+  return apiRequest<AttributeSeedResult>(
+    `/projects/${projectId}/attributes/seed`,
+    { method: "POST", body: form, signal },
+  );
 }
 
 /** Per-project document listing. ``storage_ref`` is intentionally not returned. */

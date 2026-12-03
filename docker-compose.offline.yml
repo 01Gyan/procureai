@@ -1,0 +1,106 @@
+﻿services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: procureai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: procureai
+    volumes:
+      - offline-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U procureai -d procureai"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - offline
+    restart: "no"
+
+  backend-migrate:
+    image: procureai-backend-migrate:latest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://procureai:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/procureai
+      PROCUREAI_SESSION_SECRET: ${PROCUREAI_SESSION_SECRET:?set PROCUREAI_SESSION_SECRET in .env}
+    command: ["alembic", "upgrade", "head"]
+    networks:
+      - offline
+    restart: "no"
+
+  backend:
+    image: procureai-backend:latest
+    depends_on:
+      backend-migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8000"
+      DATABASE_URL: postgresql+psycopg://procureai:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/procureai
+      ALLOWED_ORIGINS: http://localhost:18080
+      STORAGE_ROOT: /var/data/procureai
+      PROCUREAI_SESSION_SECRET: ${PROCUREAI_SESSION_SECRET:?set PROCUREAI_SESSION_SECRET in .env}
+      PROCUREAI_SESSION_TTL_SECONDS: ${PROCUREAI_SESSION_TTL_SECONDS:-28800}
+      PROCUREAI_USER_1_USERNAME: ${PROCUREAI_USER_1_USERNAME:?set PROCUREAI_USER_1_USERNAME in .env}
+      PROCUREAI_USER_1_PASSWORD: ${PROCUREAI_USER_1_PASSWORD:?set PROCUREAI_USER_1_PASSWORD in .env}
+      PROCUREAI_USER_2_USERNAME: ${PROCUREAI_USER_2_USERNAME:-}
+      PROCUREAI_USER_2_PASSWORD: ${PROCUREAI_USER_2_PASSWORD:-}
+      PROCUREAI_USER_3_USERNAME: ${PROCUREAI_USER_3_USERNAME:-}
+      PROCUREAI_USER_3_PASSWORD: ${PROCUREAI_USER_3_PASSWORD:-}
+      PROCUREAI_USER_4_USERNAME: ${PROCUREAI_USER_4_USERNAME:-}
+      PROCUREAI_USER_4_PASSWORD: ${PROCUREAI_USER_4_PASSWORD:-}
+      PROCUREAI_USER_5_USERNAME: ${PROCUREAI_USER_5_USERNAME:-}
+      PROCUREAI_USER_5_PASSWORD: ${PROCUREAI_USER_5_PASSWORD:-}
+    volumes:
+      - offline-storage-data:/var/data/procureai
+    networks:
+      - offline
+    restart: "no"
+
+  
+  frontend:
+    image: procureai-frontend:latest
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - offline
+    restart: "no"
+
+  ingress:
+    image: procureai-frontend:latest
+    depends_on:
+      frontend:
+        condition: service_started
+    volumes:
+      - ./nginx.offline-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./.offline-test-certs:/etc/nginx/certs:ro
+    ports:
+      - "127.0.0.1:18080:80"
+      - "127.0.0.1:18443:443"
+    networks:
+      - offline
+      - egress
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsSk https://127.0.0.1/ -o /dev/null"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: "no"
+
+volumes:
+  offline-postgres-data:
+  offline-storage-data:
+
+networks:
+  offline:
+    driver: bridge
+    internal: true
+  egress:
+    driver: bridge
+

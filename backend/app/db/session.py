@@ -19,12 +19,20 @@ def get_engine() -> Engine:
     Raised errors are surfaced only on first database use, so endpoints that don't
     touch the DB (e.g. ``/health``) keep working even if ``DATABASE_URL`` is unset.
     """
-    url = get_settings().database_url
+    settings = get_settings()
+    url = settings.database_url
     if not url:
         raise RuntimeError(
             "DATABASE_URL is empty. Set it in backend/.env — see .env.example."
         )
-    return create_engine(url, pool_pre_ping=True, future=True)
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        future=True,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout_seconds,
+    )
 
 
 @lru_cache(maxsize=1)

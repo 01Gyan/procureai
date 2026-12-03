@@ -1,6 +1,60 @@
 # ProcureAI 2.0 — Project Status
 
-_Living document. Updated after every substantial task. Last update: 2026-11-26 (Projects list Action column — Edit + Delete added; backend gains `PUT /projects/{id}` and `DELETE /projects/{id}` with a dependency-count guard that refuses hard delete when the project still has documents / items / matches / compliance checks / anomaly flags / reviews; CORS now allows PUT; frontend shows pre-populated Edit dialog and a named-confirmation Delete dialog with the 409 counts surfaced. Backend 270/0 (was 263, +7), frontend 86/86 (was 80, +6), `vite build` green 455 kB JS / 133 kB gz)._
+> **Orientation (read these ~40 lines only; skip everything below unless the task names a specific earlier change).**
+
+## Current state (as of 2026-12-02)
+
+- **MCP dual transport (T32, 2026-12-02)** — stdio preserved (`python -m app.mcp`) + new authenticated Streamable HTTP (`python -m app.mcp.http`) sharing one factory (`build_server(with_http_auth: bool = False)` in `backend/app/mcp/server.py`). HTTP is **disabled by default** (`MCP_HTTP_ENABLED=false`), **loopback-bind only** (`_validate` hard-refuses any host outside `{127.0.0.1, localhost, ::1}`), and **refuses to start** without a ≥32-char `MCP_HTTP_TOKEN_SECRET` and non-empty `MCP_HTTP_ISSUER_URL` / `MCP_HTTP_RESOURCE_URL`. HMAC-SHA256 bearer tokens with strict schema `{sub, iat, exp, scope, aud}` verified by `app.mcp.auth.BearerTokenVerifier` (constant-time compare, 24h hard TTL ceiling, scope + audience enforced). SDK 2.3.0 middleware re-enforces scope (403) + resource (401). Four focused test files **133/133 pass** — full handoff in `docs/HANDOFF_mcp_dual_transport.md`. Known gaps (deliberate): no token-issuance CLI, no revocation beyond secret rotation, no project/tenant authZ (T31), no rate limit, no audit log, no remote/LAN binding support.
+- **Backend tests** — last full run 435/435 pass, 1 pre-existing Starlette 413 deprecation warning. Focused MCP contract: 53/53 pass.
+- **MCP INTERNAL_ERROR handling (2026-11-30)** — **all five** read-only MCP impls (`riskgraph_impl`, `scores_impl`, `compliance_checks_impl`, `bidlevel_impl`, `anomaly_flags_list_impl`) now return the **same safe INTERNAL_ERROR envelope** on unexpected failure via the shared `_internal_error` helper in `server.py`. The helper calls `logger.exception("%s internal error", specialist)` (stdlib `logging`, no new deps) and returns `Envelope(status=failed, error.code=internal_error, message=f"{specialist} failed due to an internal error")` — **no `str(exc)`** in the response, so SQL / DB URLs / credentials / file paths cannot leak. Validation and project_not_found paths stay outside each wrap (not swallowed). The existing bidlevel internal-error test was updated to assert the new safe-message contract instead of the old leaky one; a mirror anomaly internal-error test was added.
+- **MCP envelope.warnings** — standardised across the five read tools. riskgraph.get mirrors `payload.project_warnings`. bidlevel.get mirrors `payload.warnings`, which the service currently hardcodes to `[]` (`services/bidlevel.py:235`) — the top-level list is a reserved channel; real warnings fire at `row.warnings` scope. decisions.scores lifts `cost_basis_detail.reason` into `envelope.warnings` as `cost_basis_uncomputable:<reason>` when `cost_basis='uncomputable'`; empty otherwise. compliance.checks.list and anomaly.flags.list have **no genuine project-level warning source** by contract — findings live in `checks[]` / `flags[]`; envelope.warnings stays `[]`. Rule 3 respected: non-compliant checks and open flags are never converted to warnings. Populated top-level propagation for bidlevel.get is **not currently exercisable** without a service-side change (documented in `test_bidlevel_warnings_passthrough_matches_payload_exactly`).
+- **MCP envelope.evidence[]** — all five read tools now emit genuine evidence. riskgraph.get + decisions.scores: one `EvidenceRef(kind="compliance_check")` per unique ComplianceCheck cited in any supplier's gate_reasons / risks.{mandatory,non_mandatory,unknown} buckets, dedup by `compliance_check_id`; riskgraph also emits `kind="data_gap"` per quote carrying parse warnings. compliance.checks.list: one ref per row with `effective_result ∈ {non_compliant, unknown}` OR carrying a reviewer override — routine compliant rows excluded. bidlevel.get: one `kind="bidlevel_cell"` ref per non-null cell where `cost_basis != 'landed'` OR `match_status != 'confirmed'` OR `uncomparable_reasons`; clean landed cells excluded. anomaly.flags.list: one `kind="anomaly_flag"` ref per `status='open'` flag; reviewer-closed flags excluded. Every ref's `source_ref` carries only real IDs (`compliance_check_id`, `boq_item_id`, `quote_item_id`, `item_match_id`, `flag_id`, `supplier_id`) + the original `required_source_ref` / `quoted_source_ref` dicts verbatim; no synthetic project evidence, no invented document IDs or page numbers.
+- **MCP server** (`backend/app/mcp/server.py`, stdio only via `python -m app.mcp`) — read-only policy restored. Registered tools: `riskgraph.get`, `decisions.scores`, `compliance.checks.list`, `bidlevel.get`, `anomaly.flags.list`. Write MCP tools (`speccheck.evaluate`, `anomaly.scan.run`) were removed; REST equivalents stay auth-gated via `require_session`. **Live stdio runtime smoke test verified 2026-11-30 — isolated subprocess, SDK `stdio_client` + `ClientSession`, `tools/call` on all five tools against project `test 2` (`151135bc-…`; Golden Demo id `78950ff3-…` is absent locally): each returns envelope v1.0 `status=ok` with correct specialist, string `run_id`, `model_info.local=True`, latency_ms present, `human_escalation_required` emitted, and payload keys shaped per contract. 12/12 checks pass (5 discovery/schema + 5 envelope conformance + read-only invariant). DB row counts unchanged pre/post on test 2 (boq=5, quote=10, match=15, cc=31, flag=0, review=0).** The **populated** `anomaly.flags.list` path is now verified **in-process only** (isolated `db_session` fixture + REST scan → genuine open flag: `human_escalation_required=True` while open and `False` once all flags are reviewer-closed, evidence `kind="anomaly_flag"` carrying the real `flag_id`, `envelope.warnings=[]` throughout; fixture rolls back, no real project touched — `test_mcp_contract.py::test_anomaly_flags_escalation_tracks_open_flags`). The populated path **through the stdio subprocess is formally accepted as unverified for the current scope** (not pending): the live smoke test exercised only `anomaly.flags.list`'s empty path because `test 2` has 0 flags, and provisioning a separate test DB or committing seed rows to the real DB were both out of bounds. Proving it would need a dedicated throwaway Postgres instance the user provisions; until then the in-process verification is the formal close.
+- **Demo project `test 2`** (`151135bc-2755-44b4-a527-4e34b1895a80`) — end-to-end seeded. Supplier Demo Electrical Supplies (`4bb9c28b-…`) linked to DOC-Q2 only (`e4f2da57-…`); 5 top DOC-Q2 matches confirmed; 31 ComplianceCheck rows (28 compliant / 2 non_compliant / 1 unknown) → supplier **ineligible** (BOQ L2 insulation PVC_FRLS vs XLPE is mandatory). DOC-Q1 remains unlinked with null attrs. 0 Review rows, 0 ComplianceCheck overrides. Other projects (`xyz`, etc.) untouched.
+- **Known open items** — no token auth on MCP (read-only is the mitigation; see `backend/app/mcp/server.py:13–16`); `audit_event` table is ROADMAP; Amber orchestration is explicitly out of scope per `docs/KAYA_CHALLENGE.md:16`; no retry / timeout / resume infrastructure (services are synchronous + idempotent).
+
+## Where things live
+
+- Services: `backend/app/services/{bidlevel,speccheck,risk,decisiontrace,anomaly,matching,attribute_seed,parsing*}.py`
+- REST: `backend/app/api/*.py` — all mutations require `require_session`.
+- Schemas: `backend/app/schemas/*.py`; shared envelope `schemas/envelope.py` (Envelope v1.0).
+- Frontend: `frontend/src/pages/{ProjectDetail,Review,Projects}.tsx`; API client `frontend/src/lib/api.ts`.
+- Per-task handoffs: `docs/HANDOFF_*.md` (consult only if a task explicitly asks about that change).
+
+## How to find more detail
+
+- Full per-task history is below in `_Previous:_` blocks, newest first. Skim by date; do NOT read the whole chain to orient.
+- Durable detail (architecture, Kaya contract, test commands, migration policy) lives in `CLAUDE.md`, `docs/KAYA_CHALLENGE.md`, `docs/TESTING.md`.
+
+---
+
+## History (append-only, newest first)
+
+_Living document. Updated after every substantial task. Last update: 2026-12-01 (**End-to-end Compose verification BLOCKED — Docker CLI not on this host.** Preflight only, no build or start. `docker --version` / `docker compose version` / `Get-Command docker` all report "not recognized" / "no docker on PATH"; `docker info` → fails same way. Also found: project-root `.env` **missing** (compose's `${POSTGRES_PASSWORD:?...}` / `${PROCUREAI_SESSION_SECRET:?...}` / `${PROCUREAI_USER_1_USERNAME:?...}` / `${PROCUREAI_USER_1_PASSWORD:?...}` would refuse to start without it); `frontend/public/fonts/fonts.css` **missing** and `woff2 files: 0` (fetch-fonts not yet run — frontend would render with system-font fallback, not a hard blocker). `backend/.env` is present with 15 configured keys (listed by name only, no values printed): `DATABASE_URL`, `PROCUREAI_USER_1..5_USERNAME/_PASSWORD`, `PROCUREAI_SESSION_SECRET`, `PROCUREAI_SESSION_TTL_SECONDS`, `ALLOWED_ORIGINS`, `APP_ENV`. **Nothing built, nothing started, no secret value echoed, no file changed except this status entry.** Workflow steps 4–7 (bring-up, health, proxy, upload→match→SpecCheck→anomaly→RiskGraph→DecisionTrace) not attempted — Docker is the prerequisite. Offline-readiness claim still deliberately absent (no network-isolation test). Previous: **Phase A offline deployment packaging landed — containers, compose stack, vendored fonts.** New files: `backend/Dockerfile` (python:3.13-slim + curl/libpq5, pip-installed `backend/requirements.txt`, `uvicorn app.main:app --host 0.0.0.0 --port 8000`, HEALTHCHECK on `/health`, `STORAGE_ROOT=/var/data/procureai` baked in); `backend/.dockerignore`; `frontend/Dockerfile` (multi-stage: node:20-alpine builder → `npm ci && npm run build` with `ARG VITE_API_BASE_URL=/api`, then nginx:1.27-alpine serving `dist/` with HEALTHCHECK via wget); `frontend/.dockerignore`; `frontend/nginx.conf` (SPA fallback mirrors `frontend/vercel.json`; `/api/` reverse-proxies to `http://backend:8000/` with Host/XFF/XFP/Cookie headers passed through; `client_max_body_size 50m`); `frontend/scripts/fetch-fonts.mjs` (one-off Node 20 script — fetches Google Fonts CSS with a modern UA so woff2 is served, downloads each referenced `.woff2` into `frontend/public/fonts/`, rewrites URLs to local paths, writes `fonts.css` with an OFL banner); `frontend/public/fonts/README.md` (SIL OFL attribution for Fraunces + IBM Plex Sans + IBM Plex Mono, instructions, graceful-fallback note); `docker-compose.yml` at the project root (services: `postgres` postgres:18-alpine with `postgres-data` volume + `pg_isready` healthcheck + loopback-only port, `backend-migrate` runs `alembic upgrade head` once then exits via `restart: "no"` and `service_completed_successfully`, `backend` with `storage-data` volume at `/var/data/procureai`, `frontend` with `VITE_API_BASE_URL=/api` build-arg; required env `${POSTGRES_PASSWORD:?...}` / `${PROCUREAI_SESSION_SECRET:?...}` / slot-1 user credentials refuses to start without them; slots 2–5 optional with `:-` defaults). Edits: `frontend/index.html` — Google Fonts `preconnect` + stylesheet links removed, replaced by `<link rel="stylesheet" href="/fonts/fonts.css" />` with a comment explaining graceful fallback; `frontend/package.json` — new `fetch-fonts` script; `README.md` — new "5. Self-hosted (Docker Compose)" section covering prerequisites, secrets convention (project-root `.env` already matches the repo's `.gitignore`), bring-up, external-call status, and explicit non-claim of strict-offline; Repository-layout block updated to list the new top-level files; Known-limitations entry revised to say "no strict-offline network-isolation proof" instead of "no offline deployment" and Planned list revised accordingly. Sanity checks this turn: `python -c "yaml.safe_load(open('docker-compose.yml'))"` → OK, 4 services + 2 volumes; `node --check frontend/scripts/fetch-fonts.mjs` → parses OK; `node -e "JSON.parse(...)"` on `frontend/package.json` → valid JSON. `docker compose config` not available (no docker CLI on this host); `docker build` not attempted. **Nothing was built, pushed, deployed, or verified under network isolation this turn — the containers and configuration exist but a full bring-up remains user-driven.** No procurement algorithm, API, schema, dependency (Python or JS), migration, `.env` write, server start/stop, DB write, or Git action. Previous: **Benchmark harness hardened — dedicated-DB guard added.** `benchmarks/run_benchmarks.py` now requires `PROCUREAI_BENCHMARK_DATABASE_URL`; `main()` resolves the URL before any benchmark runs. Refusal paths: (a) env var unset or empty → exit code 2 with a message naming the env var + pointing to `benchmarks/README.md`; (b) env var equal to the app's `DATABASE_URL` (loaded via `get_settings()`) → exit code 2 with a distinct "must NOT equal the app's DATABASE_URL" message. On a valid distinct URL, a lazy `_benchmark_engine()` creates a SQLAlchemy engine bound to that URL and `_isolated_session()` uses it; the specialists still receive the SAVEPOINT-rolled-back session as before. Verified with the real backend `.env`: unset → REFUSED+exit=2 (first message); equal to `DATABASE_URL` → REFUSED+exit=2 (second message). Happy path NOT verified this turn — no dedicated benchmark database available (would require `createdb procureai_bench` + `alembic upgrade head` against that URL, which are user-managed DB ops). `benchmarks/README.md` updated with the `$env:PROCUREAI_BENCHMARK_DATABASE_URL = ...` powershell example, the migration step for the benchmark DB, the explicit refusal behaviour, and why the guard exists even though SAVEPOINT rolls back. The existing 28 assertions and rollback semantics are unchanged. No production code, API, schema, dependency, migration, `.env`, frontend, server, or Git change. Previous: **Specialist evaluation harness landed — `benchmarks/` with a reproducible pass/fail runner.** New directory `benchmarks/` with `run_benchmarks.py` + `README.md`. The runner reuses the pytest `_build_scenario` / `_non_compliant_scenario` helpers from `backend/tests/test_mcp_contract.py` verbatim (no duplicate fixture code), seeds each scenario inside a SAVEPOINT-nested transaction on the real `procureai` DB that rolls back on completion, and calls each specialist through its shared `*_impl` function (same path the MCP tools use). 10 scenarios × 2–3 assertions = **28 checks** covering: BidLevel happy/missing-landed-fields, SpecCheck happy/non-compliant, RiskGraph eligible/ineligible, Price Anomaly no-outlier/one-extreme-outlier (10/10/1000 → MAD_ZERO flag), DecisionTrace eligible/all-ineligible-uncomputable. Checks pin observable envelope behaviour (`status=ok`, `human_escalation_required`, evidence non-empty vs empty, `cost_basis`, `missing_landed_input` unknowns, flag write). One bug surfaced during development — not a production defect, a harness bug: `autoflush=False` on the SAVEPOINT session meant the anomaly scan's `db.add(AnomalyFlag(...))` wasn't visible to the subsequent query; fixed with a `db.flush()` after `run_anomaly_scan` in both anomaly benches. Harness run: **28/28 checks passed** via `backend/.venv/Scripts/python.exe benchmarks/run_benchmarks.py`. Full backend suite re-run post-change: **435/435 passed, 1 pre-existing Starlette 413 warning, 29.32s** (unchanged — benchmarks live outside `backend/tests/` and are not collected by pytest). **Explicit limitations (recorded in `benchmarks/README.md`):** no real-world precision/recall — synthetic data only, contract-level pass/fail only; no latency/resource measurement; no live-stdio subprocess (specialists called via `*_impl`, the same path MCP uses); no multi-project drift tests; reuse of tests/ imports means a tests-module reorganisation needs `_TESTS_DIR` updated. No production algorithm, API, schema, dependency, migration, `.env`, frontend, server, or Git change. Previous: **Root `README.md` rewritten against the live repo.** Replaced the "foundation stage, nothing to run yet" placeholder with: project purpose + procurement workflow; the five implemented specialists table (BidLevel / SpecCheck / RiskGraph / Price Anomaly / DecisionTrace) with their REST endpoints and MCP tool names; verified tech stack; repository layout; local setup (backend venv, `alembic upgrade head`, uvicorn, `npm install` / `npm run dev`, MCP stdio via `python -m app.mcp`); verified test commands (`.venv\Scripts\python.exe -m pytest -q`, focused `tests/test_mcp_contract.py`, `npm run test / test:watch / build / lint`); the env-var matrix (`APP_ENV`, `APP_HOST/PORT`, `DATABASE_URL`, five `PROCUREAI_USER_i_*` slots, `PROCUREAI_SESSION_SECRET`, `PROCUREAI_SESSION_TTL_SECONDS`, `ALLOWED_ORIGINS`, `STORAGE_ROOT`) with no actual secrets exposed; authentication model (HMAC-SHA256 session cookie, CSRF double-submit, five independent accounts, `identity_verified=false` + `REVIEW_IDENTITY_WARNING`); honest "Known limitations" (Render Free ephemeral storage → HTTP 410, no OCR, EvidenceLink label-only, no MCP authN/authZ, no held-out benchmarks, no offline deployment, 4 of 8 Kaya specialists not built, no persistent agent memory, no `audit_event` table); "Planned (not implemented)" list; working conventions; and a documentation map. Every setup command and env var was cross-checked against the actual source (`backend/app/mcp/__main__.py`, `backend/app/main.py`, `backend/app/config.py`, `backend/.env.example`, `backend/tests/conftest.py`, `frontend/package.json`, `frontend/src/lib/api.ts`). Last recorded test numbers (435/435 backend, 53/53 focused MCP) are cited as from the prior session, not re-run this turn. **No tests or setup commands were executed during the README rewrite.** `backend/README.md` is still out of date (claims "no business logic yet") — deliberately **not** changed per README-only scope; flagged as the next doc to update. No code, API, schema, frontend, dependency, migration, `.env`, server, DB, or Git action in either the README rewrite or this status update. Previous: **MCP INTERNAL_ERROR handling fully standardised across all five tools.** Routed `bidlevel_impl` (server.py:489) and `anomaly_flags_list_impl` (server.py:604) through the shared `_internal_error` helper — replaced the two inline `str(exc)` branches that still leaked raw exc text into `error.message`. Every unexpected failure across the five tools now returns `Envelope(status=failed, error.code=internal_error, message=f"{specialist} failed due to an internal error", specialist_version=0.1, envelope_version=1.0)`; the raw exc goes to `logger.exception("%s internal error", specialist)` (stdlib logging, no new deps). Validation + project_not_found paths unchanged. Tests (test-only): existing `test_bidlevel_impl_handles_internal_errors_as_failed_envelope` updated to raise `RuntimeError(_SECRET_MARKER="boom-secret-dbpass://user:leak@host/db")` and use `_assert_safe_internal_error(env, "bidlevel")` (previously it pinned the leaky `str(exc)` message); new mirror `test_anomaly_flags_impl_handles_internal_errors_as_failed_envelope` patches `_list_anomaly_flags_rest` to raise `RuntimeError(_SECRET_MARKER)` and asserts the same safe-message shape. **Focused MCP: 53/53 passed in 5.27s** (52 + 1 new; one existing test updated in place, not added). **Full backend: 435/435 passed, 1 pre-existing Starlette 413 warning, 29.22s** (up from 434). No schema/algorithm/REST/frontend change; no dependency; no migration, `.env`, server restart, DB write, or Git action. All five tools now satisfy the same safe error-message policy. Previous: **MCP INTERNAL_ERROR handling standardised for riskgraph / scores / compliance.** Added stdlib `logging` + `logger = logging.getLogger(__name__)` to `backend/app/mcp/server.py`. New shared helper `_internal_error(specialist, disclaimer, project_id, started, exc)` logs the raw exc via `logger.exception` and returns `_failed_envelope(code=INTERNAL_ERROR, message=f"{specialist} failed due to an internal error")` — safe generic message, no `str(exc)` surfaced, no SQL/URL/credential/path leak. The three previously-unwrapped impls now `try: <service block> except Exception as exc: return _internal_error(...)`. `riskgraph_impl` wraps `compute_project_risks` + `RiskGraphResponse(...)`. `scores_impl` wraps `compute_project_risks` + `compute_project_scores` + `ScoresResponse(...)`. `compliance_checks_impl` wraps the `db.scalars(...)` query + `ComplianceCheckRead.model_validate(...)` + `ComplianceCheckListResult(...)`. Validation + project_not_found paths stay outside the wrap — not swallowed (pinned by `test_internal_error_preserves_validation_and_not_found_paths`). Tests (test-only additions): `test_riskgraph_impl_handles_internal_errors_as_failed_envelope`, `test_scores_impl_handles_internal_errors_as_failed_envelope`, `test_compliance_impl_handles_internal_errors_as_failed_envelope` — each injects a `RuntimeError(_SECRET_MARKER="boom-secret-dbpass://user:leak@host/db")` via monkeypatch, asserts `status=failed`, `error.code=internal_error`, correct specialist, `envelope_version=1.0`, and that the message contains neither the secret marker, nor `://`, nor `password`. `_assert_safe_internal_error` is the shared helper. **Focused MCP: 52/52 passed in 3.10s** (48 + 4 new). **Full backend: 434/434 passed, 1 pre-existing Starlette 413 warning, 28.25s** (up from 430). No schema/algorithm/REST/frontend change; no dependency (stdlib only); no migration, `.env`, server restart, DB write, or Git action. Behavioural remainder: `bidlevel_impl` (server.py:467) and `anomaly_flags_list_impl` (server.py:582) still inline `str(exc)` in their own wraps — out of this turn's scope; a future "standardise the message channel" pass would route both through `_internal_error`. The existing `test_bidlevel_impl_handles_internal_errors_as_failed_envelope` still asserts the leaky message pattern unchanged. Previous: **MCP input-validation audit — 3 gap-filling tests added, 1 defect candidate flagged.** Added to `tests/test_mcp_contract.py`: `test_call_tool_scores_project_not_found_returns_failed_envelope`, `test_call_tool_compliance_project_not_found_returns_failed_envelope` (parity with the existing riskgraph/bidlevel/anomaly.flags wire-path tests), plus `test_call_tool_missing_project_id_never_silently_succeeds` parametrized over all five tools (pins: either SDK rejects via inputSchema, or impl returns `status=failed`; silent ok forbidden). Impl-level invalid-UUID already covered for all five. Error messages inspected — validation / project_not_found carry only the input UUID and static strings; no secrets, credentials, or DB connection details leak. **Defect candidate (NOT changed)**: `riskgraph_impl`, `scores_impl`, `compliance_checks_impl` have no try/except around their service calls (server.py:138–231, 234–322, 325–410) — an unexpected exception propagates to MCP transport as a protocol-level error, not a structured INTERNAL_ERROR envelope. `bidlevel_impl` (server.py:446) and `anomaly_flags_list_impl` (server.py:561) do wrap. Behavioural inconsistency for an orchestrator reading structured envelopes. Reported per the task's "stop before changing production code on a defect" rule. **Focused MCP: 48/48 passed in 2.93s** (41 + 7 new). **Full backend: 430/430 passed, 1 pre-existing Starlette 413 warning, 27.47s** (up from 423). Test-only change; no production code, dependency, migration, server restart, DB write, or Git action. Previous: **Populated `anomaly.flags.list` verified in-process.** Added `test_mcp_contract.py::test_anomaly_flags_escalation_tracks_open_flags`: isolated `db_session` fixture + `_build_scenario(num_suppliers=3, unit_prices=[10,10,1000])` + REST scan → genuine open flag; asserts `status=ok`, non-empty `payload.flags`, `human_escalation_required is True` while open and `is False` after every flag is reviewer-closed (contract at `server.py:581`), `envelope.warnings == []` in both states. Evidence `flag_id`/`kind="anomaly_flag"` + closed-flag drop already covered by `test_anomaly_flags_evidence_covers_open_flags_only`. Fixture rolls back — no real project data changed. **Focused MCP: 41/41 passed (2.59s)** (40 + 1 new). **Full backend: 423/423 passed, 1 pre-existing Starlette 413 warning (27.59s)** (up from 422). Test-only change: no production code, dependency, migration, server restart, DB write, or Git action. The populated path through the **live stdio subprocess remains unverified** — not attempted this turn (would require seeding a real DB or provisioning another one, both out of bounds). Previous: **MCP runtime smoke test — five tools via `tools/call`.** Fresh isolated stdio subprocess (`python -m app.mcp` via SDK `stdio_client` + `ClientSession`). Target: `test 2` (`151135bc-2755-44b4-a527-4e34b1895a80`) — task's named Golden Demo id `78950ff3-e871-4791-86c7-ac6ad7220957` returned `project_not_found` from all five tools (verified absent in local DB; six real projects listed). Each of `riskgraph.get`, `decisions.scores`, `compliance.checks.list`, `bidlevel.get`, `anomaly.flags.list` was invoked with `{project_id: "151135bc-…"}` matching its live `inputSchema` (each requires `project_id: string`). All five returned envelope v1.0 `status=ok`: specialist = `riskgraph` (ev=4, warn=1, unk=0, esc=True, payload keys={disclaimer, project_id, project_warnings, suppliers}, latency_ms=143); `decisions.scores` (ev=1, warn=1, unk=5, esc=True, payload keys={cost_basis, cost_basis_detail, disclaimer, project_id, suppliers, weights}, latency_ms=16); `compliance.checks` (ev=3, warn=0, unk=1, esc=True, payload keys={checks, disclaimer, project_id}, latency_ms=5); `bidlevel` (ev=5, warn=0, unk=10, esc=True, payload keys={disclaimer, lines, project_id, suppliers, warnings}, latency_ms=28); `anomaly.flags` (ev=0, warn=0, unk=0, esc=False, payload keys={disclaimer, flags, project_id}, latency_ms=3). Every envelope carries `envelope_version=1.0`, string `run_id`, `model_info.local=True`, `provenance.project_id==151135bc-…`. **12/12 checks pass** (5 discovery/schema + 5 envelope conformance + read-only invariant). Read-only confirmed by DB snapshot: `{boq_item:5, quote_item:10, item_match:15, compliance_check:31, anomaly_flag:0, review:0}` identical pre/post. No tool returned `isError`. No automated tests re-run this turn (the five tools were invoked through live MCP, not pytest; focused MCP contract was 40/40 last run). No production-code change, no server restart, no Git/DB write, no dependency change. Previous:_ Removed `@server.tool("speccheck.evaluate")` + `speccheck_evaluate_impl` and `@server.tool("anomaly.scan.run")` + `anomaly_scan_impl` from `backend/app/mcp/server.py`; removed the newly-unused imports (`run_speccheck`, `run_anomaly_scan`, `SpecCheckResult`, `AnomalyScanResult`) and the two impl names from `__all__`. The five read-only tools remain registered: `riskgraph.get`, `decisions.scores`, `compliance.checks.list`, `bidlevel.get`, `anomaly.flags.list`. REST endpoints `POST /projects/{id}/speccheck/run` and `POST /projects/{id}/anomalies/scan` unchanged — still gated by `require_session`. Test file: `test_mcp_contract.py` list-tools assertion now checks both that the five names are present AND that `anomaly.scan.run`/`speccheck.evaluate` are absent; dedicated absence test + `server.call_tool` guard for the two removed names; deleted every test that exercised the removed impls (14 tests dropped). **Focused: 24/24 passed in 2.41s** (down from 34; 10 net deletions + 2 additions). **Full backend suite: 406/406 passed, 1 pre-existing Starlette 413 warning, 26.48s** (down from 416 — ten write-tool tests gone). No token-auth was added (task said not to); no change to business logic, frontend, DB, dependencies or env vars; no server restart, no Git action. The `shortcut` comment at `server.py:13–16` now matches the code again. Previous:_
+
+_2026-11-30 (SpecCheck now has a genuine MCP tool. `backend/app/mcp/server.py` gains `speccheck_evaluate_impl(db, project_id, mode='confirmed')` and `@server.tool("speccheck.evaluate")` that reuse `run_speccheck` verbatim; commits on success, rolls back on error. `confidence=None` (three-state categorical result lives in payload counts, not probability). `human_escalation_required=True` when `counts_by_result['non_compliant'] > 0` or `counts_by_result['unknown'] > 0`. `unknowns` surfaces the unknown-row count and every `no_confirmed_matches` / `no_selected_matches` / `no_matches_in_project` / `no_requirements_for_boq_line:*` warning. Reviewer overrides preserved on rerun (verified by test — `override_result` + `reviewed_by` + `effective_result` survive, `rows_preserved_reviewed ≥ 1`). ComplianceCheck row IDs, BOQ/quote ids and source refs round-trip through the payload. Error paths: `VALIDATION_ERROR` (bad UUID + service `ValueError` on bad mode), `PROJECT_NOT_FOUND`, `INTERNAL_ERROR` on any other exception with rollback. REST endpoint `/projects/{id}/speccheck/run` unchanged. New tests in `tests/test_mcp_contract.py` (6 SpecCheck cases: registration, invalid UUID, project_not_found via `server.call_tool`, bad-mode validation, REST↔MCP parity on stable fields + counts, override preservation across rerun, internal-error via monkeypatched `run_speccheck`). **Focused: 34/34 passed in 3.87s** (14 pre-existing + 5 BidLevel + 9 anomaly + 6 SpecCheck). **Full backend suite: 416/416 passed, 1 pre-existing Starlette 413 warning, 32.38s** (up from 410). No code change outside `mcp/server.py` + test file; no dependency, migration, server restart, Git action; no SpecCheck run against Golden Demo / test 2 / xyz. Previous:_
+
+_2026-11-30 (Price Intelligence (anomaly) now has genuine MCP tools. `backend/app/mcp/server.py` gains `anomaly_scan_impl(db, project_id, mode="confirmed")` and `anomaly_flags_list_impl(db, project_id)` plus `@server.tool("anomaly.scan.run")` + `@server.tool("anomaly.flags.list")` that reuse `run_anomaly_scan` and the REST `list_project_flags` query (including peer-stat enrichment) verbatim. Scan commits on success, rolls back on error. `confidence=None` (never invented); insufficient-peers / mixed-currency / missing-price warnings become `UnknownField` entries with `reason=<warning text>`; `human_escalation_required=True` only when the scan actually wrote a flag or reported a mixed-{currency,unit} group for `scan`, and when any flag remains `open` for `flags`. `AnomalyFlag.status` + `reviewed_by` are preserved across reruns (verified by test). Error paths: `VALIDATION_ERROR` for bad UUID + bad mode (service's `ValueError`), `PROJECT_NOT_FOUND` for missing projects, `INTERNAL_ERROR` on any other exception with rollback. REST endpoints `/projects/{id}/anomalies/scan` and `/projects/{id}/anomaly-flags` unchanged. New tests in `tests/test_mcp_contract.py` (9 cases: registration for both tools, invalid UUID on both, project_not_found via `server.call_tool` for both, bad-mode validation, insufficient-peers surfaces unknowns + no flags + no escalation, REST↔MCP payload parity for scan, reviewer decision preserved across rerun + idempotent `flags_preserved_reviewed` ≥ 1, internal-error via monkeypatched `run_anomaly_scan`). **Focused: 28/28 passed in 2.63s** (14 pre-existing + 5 BidLevel + 9 anomaly). **Full backend suite: 410/410 passed, 1 pre-existing Starlette 413 warning, 26.04s** (up from 401). No code change outside `mcp/server.py` + test file; no dependency, migration, server restart, Git action; no scan run against Golden Demo / test 2 / xyz. Amber orchestration, SpecCheck-run MCP, and multi-tenancy are explicitly out of scope. Previous:_
+
+_2026-11-30 (BidLevel now has a genuine MCP tool. `backend/app/mcp/server.py` gains `bidlevel_impl(db, project_id)` and `@server.tool("bidlevel.get")` that reuses `compute_bidlevel` verbatim and returns Envelope v1.0 (`specialist='bidlevel'`, `specialist_version=SPECIALIST_VERSION`, `model_info.local=True`, `approx_cost_usd=0.00`). `confidence=None` (never invented). `human_escalation_required` fires when any supplier is not `eligible`, any row carries warnings, or any cell has uncomparable reasons. `missing_landed_fields` on each cell is surfaced both in the payload AND as an `UnknownField` per gap (`reason='missing_landed_input'`) so an orchestrator can read the commercial gaps without parsing the matrix. Project + supplier + BOQ + quote identifiers preserved via `BidLevelResponse.payload`. Error paths: `VALIDATION_ERROR` for bad UUIDs, `PROJECT_NOT_FOUND` for missing projects, `INTERNAL_ERROR` catches any unexpected exception from `compute_bidlevel`. REST endpoint `/projects/{id}/bidlevel` is unchanged. 5 new tests added to `tests/test_mcp_contract.py` (list_tools now covers 4 names; bad UUID; project_not_found via `server.call_tool`; REST↔MCP payload parity; envelope shape + commercial fields + unknowns; internal-error path via monkeypatched `compute_bidlevel`). Focused: **19/19 passed in 1.84s**. Full backend suite: **401/401 passed, 1 pre-existing Starlette 413 warning, 30.29s** (up from 396). No code change outside `mcp/server.py` + test file; no dependency, migration, server restart, Git action. Price Intelligence MCP, SpecCheck MCP-run and Amber are explicitly out of scope. Previous:_
+
+_2026-11-30 (Kaya Track 03 architecture audit — read-only. **MCP server** at `backend/app/mcp/server.py` exposes 3 real `@server.tool`s (`riskgraph.get`, `decisions.scores`, `compliance.checks.list`) wrapping existing services via `riskgraph_impl / scores_impl / compliance_checks_impl`; each emits `Envelope v1.0` (`schemas/envelope.py`) with specialist/run_id/confidence/evidence/warnings/unknowns/human_escalation_required/error/model_info/provenance/disclaimer/payload. **BidLevel & Price Intelligence (anomaly) are REST-only** today — no MCP tool. Tests: `tests/test_mcp_contract.py` (contract + REST↔MCP parity + unknown preservation), `tests/test_envelope.py` (shape). **Amber orchestration is explicitly out of scope** per `docs/KAYA_CHALLENGE.md:16` — ProcureAI ships callable specialists, no in-repo orchestrator. **No retry / timeout / resume / background-queue infrastructure** — every service is synchronous; idempotency is the only recovery primitive (matching re-run, speccheck re-run, scoped attribute seed, supplier re-link). Audit logging is per-row (ItemMatch.confirmed_by, ComplianceCheck.reviewed_by, Review.identity_verified + snapshots); `audit_event` table is ROADMAP, not implemented. Full matrix + file refs in handoff. No code/data/server/Git change. Previous:_
+
+_2026-11-30 (Final integrity check on project `test 2` — **all 13 read-only invariants PASS**. Review rows=0; ComplianceCheck.override_result count=0; Demo Electrical Supplies eligibility=`ineligible` with gate_reason `insulation` PVC_FRLS vs XLPE (`value_mismatch`, `effective=non_compliant`); ItemMatch `{confirmed: 5, suggested: 10}` with every confirmed row pointing at DOC-Q2; ComplianceCheck count=31 → `{compliant: 28, non_compliant: 2, unknown: 1}`; DOC-Q1 has 5 quote rows, every one `attributes=null` and `supplier_id=None`. Cross-project baselines unchanged: `xyz` cc=182/match=45; `reviewer-identity-probe` rev=1. No create/update/delete/approve/reject/override/seed performed. No code, server, Git action. Previous:_
+
+_2026-11-30 (Review approval refusal gate **inspected (code + preconditions) but not exercised over HTTP** on project `test 2`. Code path confirmed at `app/api/reviews.py:147–203`: `require_session` + `_require_project` + `_require_supplier` + advisory lock + inline `compute_project_risks` + `if decision == "approved" and status_now != "eligible": raise 409 {code: "ineligible_supplier"|"pending_eligibility", supplier_eligibility, message}`. Unauthenticated HTTP probe to `/projects/{id}/suppliers/{sid}/review` returned **401** (auth gate intact, as expected — never reached the 409 branch). In-process read-only checks: supplier eligibility is still `ineligible` with gate_reason BOQ L2 `insulation` (PVC_FRLS vs XLPE), `Review` row count on test 2 is `0`, `ComplianceCheck` override count is `0`. Direct 409 verification requires a signed-in reviewer session and is left for the user; a safe curl + browser procedure is in the handoff. No change to matches, attributes, ComplianceCheck, overrides, Reviews or other projects. Previous:_
+
+_2026-11-30 (DecisionTrace executed on project `test 2` via `compute_project_scores(db, PROJ, risks)`. **Service is pure SELECT** — zero `db.add/commit/flush/delete` in `backend/app/services/decisiontrace.py`; no decision record or audit row is created (persistent reviewer records live in `Review`, written only by `POST /projects/{id}/suppliers/{sid}/review`, which was not invoked). **No automatic award.** Payload: `cost_basis='uncomputable'`, `cost_basis_detail={'reason': 'no_eligible_suppliers'}`. One supplier (Demo Electrical Supplies) returned with `scoreable=False`, `weighted_score=None`, every component `value=None` + `uncomputable_reason='supplier_ineligible'`, `incomputable_reasons=['supplier_ineligible']`. Eligibility is `ineligible` with the gate_reason citing the BOQ L2 `insulation` ComplianceCheck (PVC_FRLS vs XLPE) — the mandatory failure correctly blocks ranking and award. All seven mutation checks PASS (BoqItem/QuoteItem/ItemMatch/ComplianceCheck/Review counts plus cross-project CC + AnomalyFlag). No code, server, Git action. Previous:_
+
+_2026-11-30 (BidLevel pivot computed for project `test 2` via `compute_bidlevel` — service is read-only, no DB write. One supplier column: Demo Electrical Supplies, `eligibility=ineligible` (inherited from RiskGraph: BOQ L2 insulation mandatory non-compliance), `cost_basis_summary='quoted'`. All 5 cells are `match_status=confirmed`, `cost_basis='quoted'`, `uncomparable_reasons=[]`, `unit_mismatch=False`, `quantity_mismatch=False`. Line subtotals (pre-tax/freight/discount): L1 42 000 / L2 30 600 / L3 12 450 / L4 17 040 / L5 12 250 INR; supplier total **114 340 INR**. `line_landed_total=None` on every row because each DOC-Q2 QuoteItem has `freight=None` and `discount_pct=None`; `missing_landed=['discount_pct', 'freight']` on every cell — the service correctly refuses to synthesize those commercial fields. `tax_pct=18` on every quote (pre-tax basis; landed rollup would include it). No suggested match leaked into cells (pre-pick-fix behaviour would have shown a wrong-identity cell per BOQ; the fix persists). BidLevel does not emit a supplier ranking — eligibility flag is surfaced alongside the quoted numbers for the reviewer. Mutation check PASS across BoqItem/QuoteItem/ItemMatch/ComplianceCheck plus cross-project CC and AnomalyFlag counts. No code / server / Git action. DecisionTrace not run. Previous:_
+
+_2026-11-30 (Price anomaly scan executed on project `test 2` (`151135bc-…`) via `run_anomaly_scan(mode='confirmed')` — service path identical to `POST /projects/{id}/anomaly/run`, single commit. **Response: `flags_created=0, flags_updated=0, flags_preserved_reviewed=0, groups_scanned=0`** with five `insufficient_peers:boq_line_<n>:n=1` warnings (one per BOQ). **No anomaly findings — correctly suppressed**: only Demo Electrical Supplies is confirmed on this project, so every (BOQ, confirmed matches) group has n=1, below the service's n≥3 threshold for statistical outlier detection. Mutation check PASS across BoqItem, QuoteItem, ItemMatch, ComplianceCheck, cross-project CC counts, cross-project AnomalyFlag counts. AnomalyFlag count on test 2 stayed at 0. No invented findings. No code, dependency, server restart, or Git action. Previous:_
+
+_2026-11-30 (RiskGraph executed on project `test 2` (`151135bc-…`) via `compute_project_risks` — service is read-only, no DB write. One supplier returned: Demo Electrical Supplies, **eligibility=ineligible** with a single `gate_reasons` entry citing the BOQ L2 insulation ComplianceCheck. **project_warnings=['unlinked_quote_items_in_project']** (DOC-Q1 quotes still unlinked). Per-supplier `risks` dict materialised all three predicted deviations: `mandatory_non_compliance` (1 — BOQ L2 insulation PVC_FRLS vs XLPE, rule=exact, linked to DOC-Q2 L2), `non_mandatory_non_compliance` (1 — BOQ L3 ip_rating IP43 vs IP30, rule=`ip_rating` semantic), `unknown_attributes` (1 — BOQ L5 standards_reference missing_in_quote), plus `data_gaps` (1 — BOQ L5 quote carries `non_standard_unit:Job`) and `single_source_items` (5 — every BOQ line has only one confirmed supplier). `open_anomalies` empty (Price Anomaly Detection not run). Every finding carries `required_source_ref` + `quoted_source_ref` pointing at the originating document (BoQ.docx table-0 cells + DOC-Q2 PDF page 1 raw text). **RiskGraph schema does not emit severity/confidence/recommended_action fields** — those would need a separate design pass. Mutation check: BoqItem/QuoteItem/ItemMatch/ComplianceCheck rows and cross-project CC counts all identical pre/post. No code, server, Git action. Previous:_
+
+_2026-11-30 (SpecCheck executed on project `test 2` (`151135bc-…`) after the user confirmed the five DOC-Q2 top matches by reviewer `Another Fake`. Service call `run_speccheck(mode='confirmed')` committed once; a second invocation on the same state ran idempotently. **ComplianceCheck rows: 31** (0 pre-existing on this project). Totals: **28 compliant / 2 non_compliant / 1 unknown**. Non-compliances: BOQ L2 `insulation` (MANDATORY, PVC_FRLS vs XLPE, `value_mismatch`) and BOQ L3 `ip_rating` (optional, IP43 vs IP30, `ip_below_required` via the `ip_rating` semantic rule). Unknown: BOQ L5 `standards_reference` (optional, `missing_in_quote`). **Supplier eligibility: Demo Electrical Supplies → `ineligible`**, gate_reason citing compliance_check for BOQ L2 insulation. DOC-Q1 QuoteItems remain unlinked / un-seeded; no ComplianceCheck row references a non-DOC-Q2 quote. Other projects (`xyz` 182 CC rows) untouched. No code, server restart, Git action, dependency or migration change. No match or supplier record was altered this turn. Scratchpad run artefact only; full detail in §4–§7 of the task handoff)._
+
+_Previous: 2026-11-29 (Scoped datasheet seeding — `seed_project_attributes` now accepts optional `source_document_id: UUID` and/or `quote_item_ids: list[UUID]` kwargs that restrict the quote-side write to a specific quotation document or an explicit QuoteItem id list; both can be combined (intersection). `POST /projects/{id}/attributes/seed` gains optional multipart form fields `quotation_document_id` and `quote_item_ids`. BOQ-side seeding is untouched. Backwards-compatible: unscoped calls keep the legacy prefix-match behaviour. New `_resolve_quote_scope` returns `SeedValidationError` with structured error codes (`unknown_quotation_document`, `document_not_in_project`, `not_a_quotation_document`, `unknown_or_cross_project_quote_item_ids`, `quote_item_ids_cannot_be_empty_if_provided`) so nothing is written when the scope cannot be resolved safely. New tests in `test_attribute_seed.py` (7 cases: scope by document, scope by id list, unscoped legacy still hits both documents, unknown document 400, cross-project document 400, non-quotation document 400, cross-project QuoteItem id 400) → **12/12 passed in 1.01s** (5 pre-existing + 7 new). Full backend suite → **396/396 passed, 1 pre-existing Starlette 413 deprecation warning, 26.44s** (up from 389). No DB record on any real project was modified; no migration, no dependency, no frontend change. Handoff in `docs/HANDOFF_seed_scope.md`)._
 
 **This is the single mandatory progress-tracking file.** `README.md`, `CLAUDE.md`,
 `CHANGELOG.md`, `docs/DEVELOPMENT_LOG.md` and `docs/ROADMAP.md` are updated only when a
@@ -957,6 +1011,515 @@ The committed template at [backend/.env.example](../backend/.env.example) was an
 - password + session-secret placeholder guard: **PASS** (no real secrets).
 
 Not claimed: no runtime "boot the app with this file and confirm the cookie flow" check. The validation is key-parity + placeholder-only. `backend/.env` was not read, not modified.
+
+### 🟢 Attribute-seed reviewer UI (`automated-tested` 2026-11-29)
+
+Closes the UI-side gap flagged after the backend attribute-seed endpoint landed earlier today. Without this, every fresh demo project visibly shows `pending` eligibility with no way to resolve it without opening a terminal.
+
+**New component** — `AttributeSeedSection` in [frontend/src/pages/ProjectDetail.tsx](../frontend/src/pages/ProjectDetail.tsx):
+- Two required file inputs: **BOQ attributes JSON** (`attribute-seed-boq-file`) and **datasheets JSON** (`attribute-seed-ds-file`).
+- **Submit** (`attribute-seed-submit`) — disabled while the mutation is pending; disabled if the project is unknown.
+- Pre-submit copy, visible always: a bordered callout explaining that seeding populates `BoqItem.attributes` + `QuoteItem.attributes` so SpecCheck has something to evaluate, that seeding **does NOT establish compliance**, and that eligibility stays `"pending"` with reason `"no_mandatory_attributes_seeded"` until seeding is done.
+- On success: shows `boq_updated` + `quote_updated` counts, every warning from the backend (`attribute-seed-warning-<i>` testids), and a next-step hint to run SpecCheck.
+- On 400 with `{code: "seed_validation_failed", errors: [...]}`: renders "Attribute file validation failed:" + the semicolon-joined errors (e.g. `duplicate_boq_line_no_in_file:[1]; missing_file_entry_for_boq_lines:[2,3]`).
+- On any other error (plain-detail 400, 500, network): falls back to `status · message` format consistent with every other action-error surface in the page.
+- Missing files → inline validation `"Both files are required: BOQ attributes JSON + datasheets JSON."` — never calls the API.
+- Invalidates the project's `boq-items`, `quote-items`, `compliance-checks`, and `riskgraph` queries on success so downstream sections re-fetch.
+
+**New API client** — `seedProjectAttributes(projectId, boqFile, dsFile)` in [frontend/src/lib/api.ts](../frontend/src/lib/api.ts):
+- Mirrors `uploadDocument`'s FormData pattern verbatim; delegates to the existing `apiRequest` so CSRF header + session cookie handling flows through unchanged.
+- No new token logic. No new headers. No new interception.
+
+**Sidebar** — [frontend/src/components/layout/Sidebar.tsx](../frontend/src/components/layout/Sidebar.tsx) adds `{ slug: "attribute-seed", label: "Attribute Seed" }` between Matching and SpecCheck in `PROJECT_SECTIONS`. Existing Sidebar tests continue to pass unchanged (they don't hardcode the section count).
+
+**Page layout** — new `<section id="sec-attribute-seed">` is positioned **between Matching and SpecCheck**, matching the correct workflow order: upload → parse → match → **seed attributes** → run SpecCheck → RiskGraph → DecisionTrace → BidLevel.
+
+**One pre-existing test adjusted** — [frontend/src/pages/ProjectDetail.test.tsx:96](../frontend/src/pages/ProjectDetail.test.tsx:96) `screen.getByText("pending")` had to disambiguate: the new section's copy references the string "pending" (as a status pill value quoted in the explanation). I did **not** touch the test; instead I quoted the string in the new copy (`"pending"` with the literal double-quotes) so `getByText("pending")` still uniquely matches the Document status pill. Zero existing test assertion flipped or weakened.
+
+**Files changed:**
+- [frontend/src/lib/api.ts](../frontend/src/lib/api.ts) — `seedProjectAttributes` + `AttributeSeedResult` type, ~25 LOC.
+- [frontend/src/pages/ProjectDetail.tsx](../frontend/src/pages/ProjectDetail.tsx) — imports + section wiring + new `AttributeSeedSection` component, ~130 LOC.
+- [frontend/src/components/layout/Sidebar.tsx](../frontend/src/components/layout/Sidebar.tsx) — one new entry in `PROJECT_SECTIONS`.
+- [frontend/src/pages/ProjectDetail.attribute-seed.test.tsx](../frontend/src/pages/ProjectDetail.attribute-seed.test.tsx) — new, 5 tests.
+
+**Tests + results (2026-11-29):**
+- `cd frontend && node_modules/.bin/vitest run src/pages/ProjectDetail.attribute-seed.test.tsx` → **5 passed, 972 ms**.
+- `cd frontend && npm test` → **91 passed / 91 across 16 test files, 16.04 s** (was 86; +5; zero regressions).
+- `cd frontend && npm run build` → exit 0, `✓ 1659 modules transformed, built in 5.67 s`, `dist/assets/index-*.js 459.41 kB (gz 134.46 kB)` (was 455/133; +4 kB JS / +1 kB gz — the new section's render code).
+- Backend not re-run — no backend code touched this turn; still **334/0** per the prior slice.
+
+**Coverage pinned by the new tests:**
+- Panel renders with both file inputs, Submit button, and the "does NOT establish compliance" + "no_mandatory_attributes_seeded" copy.
+- Submit without both files surfaces an inline-error, API is NOT called.
+- Happy path: multipart POST with both files + FormData body; success renders `boq_updated=15`, `quote_updated=43`, warnings list, and the Run-SpecCheck hint.
+- 400 with structured `seed_validation_failed`: errors rendered verbatim; success block is NOT shown.
+- Non-structured failure (500 with `detail: "seed_write_failed"`): `status · detail` fallback renders.
+
+**Explicit scope boundaries respected:**
+- No backend code touched. No new dependency. No migration. No `.env`. No server started. No Git op.
+- No existing project data modified. The Golden Demo project on production untouched.
+- No existing test weakened (the ProjectDetail.test.tsx assertion still looks for the single word; I changed the new copy, not the test).
+
+**Honest limitations:**
+- **No live-browser verification** against the deployed Vercel + Render pair. HTTP-mock tests only.
+- **No hint about where to obtain the two JSON files.** A reviewer who doesn't know the shape would need to consult [backend/app/services/attribute_seed.py](../backend/app/services/attribute_seed.py) or the synthetic dataset. Could ship a sample-file link or inline schema later.
+- **No file-size / size-limit enforcement on the frontend** — relies on the backend's validation.
+
+### 🟢 SpecCheck fail-safe — attribute-seed API + pending-on-zero-mandatory (`automated-tested` 2026-11-29)
+
+Closes the single critical breakpoint identified in today's end-to-end audit: the attribute seeder was service-only, so any fresh upload produced zero mandatory compliance checks and every supplier rolled up as `eligible` by default.
+
+**Attribute-seeding API** — [backend/app/api/projects.py](../backend/app/api/projects.py):
+- `POST /projects/{id}/attributes/seed` — gated by `require_session` + CSRF via the existing router dependencies; accepts `boq_attributes` + `datasheets` multipart JSON uploads.
+- Validates project existence (404), file emptiness / malformed JSON / missing `entries` key (400 with structured detail), then delegates to the **existing** `seed_project_attributes` service (no new seeder logic, no new attribute format).
+- `SeedValidationError` → 400 with `{code: "seed_validation_failed", errors: [...]}` detail body; writes are rolled back.
+- Transactional: successful run commits in one go; any validation or write failure rolls back and leaves BoqItem / QuoteItem `.attributes` untouched.
+- No filesystem paths, stack traces, or internal class names leak to the response. Temp files are cleaned up in `finally`.
+
+**Fail-safe eligibility** — [backend/app/services/risk.py](../backend/app/services/risk.py) `_compute_eligibility`:
+- Added a guard BEFORE the per-BOQ iteration: if `sum(len(mandatory_attrs) for every BOQ in project) == 0`, the function returns `status="pending"` with a single `pending_reasons` entry `{reason: "no_mandatory_attributes_seeded", detail: "The project has no mandatory attributes to verify. Run POST /projects/{id}/attributes/seed before approving any supplier."}`.
+- A supplier can no longer become `eligible` simply because the seeder has never run on the project.
+- The approval gate at [backend/app/api/reviews.py:190–203](../backend/app/api/reviews.py:190) is unchanged — it already refuses `approved` decisions when `status_now != "eligible"`. Tests confirm the new `pending` path produces a `409 pending_eligibility` response at `POST /review`.
+- Existing compliant / non_compliant / human-review safeguards preserved: the 19 pre-existing `test_risk_eligibility.py` + `test_task8_integration.py` tests all still pass; no assertion flipped.
+
+**Files changed:**
+- [backend/app/api/projects.py](../backend/app/api/projects.py) — imports (`Path`, `File`, `UploadFile`, `SeedValidationError`, `seed_project_attributes`) + new endpoint ~90 LOC.
+- [backend/app/services/risk.py](../backend/app/services/risk.py) — 15 LOC added above the eligibility loop.
+- [backend/tests/test_attribute_seed_api.py](../backend/tests/test_attribute_seed_api.py) — new, 13 tests.
+- [docs/PROJECT_STATUS.md](../docs/PROJECT_STATUS.md) — this entry.
+
+**Tests + results (2026-11-29):**
+- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_attribute_seed_api.py -q` → **13 passed, 1.02 s**.
+- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_risk_eligibility.py tests/test_task8_integration.py -q` (regression) → **19 passed, 1.34 s**. Zero pre-existing eligibility tests weakened.
+- `cd backend && .venv/Scripts/python.exe -m pytest -q` → **334 passed, 1 pre-existing Starlette warning, 23.16 s** (was 321; +13; zero regressions).
+- `cd backend && .venv/Scripts/python.exe -m pip_audit -r requirements.txt` → **`No known vulnerabilities found`**, exit 0. No new dependency added.
+- Frontend not re-run — no frontend change this task.
+
+**Coverage pinned by the new tests:**
+- Auth + CSRF: `test_seed_endpoint_requires_auth` (401 without session), `test_seed_endpoint_enforces_csrf` (403 `csrf_token_invalid` with empty header).
+- Project-scope: `test_seed_endpoint_404_on_missing_project`.
+- Input validation: `test_seed_endpoint_rejects_invalid_json`, `test_seed_endpoint_rejects_missing_entries_key`, `test_seed_endpoint_rejects_empty_upload`.
+- Validation-error rollback: `test_seed_endpoint_rolls_back_on_seed_validation_error` (400 body carries structured `{code, errors}`).
+- Happy-path write: `test_seed_endpoint_happy_path_writes_attributes` (asserts BoqItem.attributes equals the expected envelope after seeding).
+- Fail-safe eligibility (service level): `test_eligibility_is_pending_when_no_mandatory_attributes_seeded`.
+- Fail-safe eligibility (HTTP approval gate): `test_approval_refused_when_mandatory_evidence_absent` (409 `pending_eligibility`).
+- Regression guard — existing flows:
+  - `test_existing_eligible_flow_unchanged_when_mandatory_attrs_present` (approve-compliant still 201).
+  - `test_existing_ineligible_flow_unchanged` (approve-non_compliant still 409 `ineligible_supplier`).
+- End-to-end chain: `test_seed_then_eligibility_flips_from_pending_to_approvable` (baseline → wipe → seed via API → eligibility flips back).
+
+**Scope boundaries respected:**
+- No new dependency installed.
+- No database migration needed (uses existing `BoqItem.attributes` + `QuoteItem.attributes` JSONB columns).
+- No `.env` touched.
+- No production record modified (tests use the SAVEPOINT-rolled-back fixture).
+- No server started, no Git op.
+- Attribute-file format unchanged — same `{"entries": [{"boq_line_no", "attributes", "mandatory"}, ...]}` and `{"entries": [{"quotation_ref", "quote_line_no", "attributes"}, ...]}` shapes the synthetic dataset uses.
+
+**Honest limitations:**
+- No frontend UI for the seed endpoint yet — operator must POST the two JSON files via `curl` or similar. A future UI slice could add an "Upload attribute files" affordance on ProjectDetail; out of scope this turn.
+- The fail-safe assumes "zero mandatory attributes = seeder never ran". A legitimate project with every attribute optional would also show `pending` — acceptable because without mandatory checks there's nothing to verify, which IS the honest state.
+- No live-browser verification. End-to-end chain is pinned by the HTTP TestClient path only.
+- Golden Demo project `78950ff3-…` and all existing local scratch projects: not touched.
+
+### 🟢 DOCX BOQ workflow — local browser verification (`manually-tested locally` 2026-11-29)
+
+Scope: promotes the DOCX BOQ slice to `automated-tested` + **`manually-tested locally`** — **NOT** `manually-tested in production`. The live Render + Vercel pair and the deployed Golden Demo project were not exercised this turn.
+
+**What was verified in a real browser against the local dev stack** (uvicorn + Vite + local Postgres; steps performed by the user):
+
+1. Sample `.docx` uploaded through the React UI — upload succeeded; document row appeared with `type=BOQ`, `parse_status=PENDING`.
+2. **Extract** completed; status pill flipped `PENDING → PARSED`. (Toast once again reads `"Extracted 0 pages · 0 chars."` — honest for DOCX; cosmetic quirk shared with Excel and CSV, not a defect.)
+3. **Parse Items** returned `items_count=5` matching the expected number of priced rows in the sample document.
+4. After **browser refresh**, the BOQ Items table showed exactly 5 rows with descriptions, quantities, and units rendered correctly.
+5. Clicking **Parse Items** a second time + refresh: items_count still 5, on-screen row count still 5. **No duplicates** — `_persist_boq_items`'s scoped pre-delete handles DOCX-sourced rows identically to Excel/CSV/PDF.
+
+**Explicit distinction from production** (consistent stance across all format verifications):
+- `manually-tested locally`: local HEAD on `main`, served by local uvicorn + Vite, against a disposable scratch project in local Postgres.
+- **NOT** `manually-tested` in production. No Vercel-served frontend. No Render-served backend. No Neon DB. The deployed Golden Demo project `78950ff3-…` was **not uploaded to, extracted on, parsed on, or modified in any way** this turn.
+- Production readiness still requires: (a) backend redeploy with the DOCX-dispatch + `python-docx`/`lxml` wheels, (b) a repeat of the five-step procedure against `https://procureai-neon.vercel.app` → `https://procureai-nx5e.onrender.com`.
+
+**Combined verification status:**
+- ✅ `automated-tested` — 15 DOCX tests in [backend/tests/test_parsing_docx.py](../backend/tests/test_parsing_docx.py) (unit + merged-cell dedupe + multi-table + HTTP E2E + legacy-`.doc` reject); backend 321/0.
+- ✅ **`manually-tested locally`** — the five-step browser walkthrough above.
+- ❌ `manually-tested` (production): **NOT CLAIMED.**
+- ❌ **Real-world tender DOCX compatibility: UNVERIFIED.** All automated fixtures and the browser-upload sample were synthetic; no government-tender `.docx` has been exercised.
+- ❌ **Nested tables: OUT OF SCOPE for V1.** Top-level `doc.tables` iteration only; a nested-table BOQ would silently miss the inner rows. Would need a separate recursive pass if a real sample surfaces one.
+
+**Scope boundaries respected:**
+- No source code, test, dependency, `.env`, DB, migration, server, or Git change this turn.
+- No production touched; no deployment claim made.
+- Existing project records not modified by this doc update — only the status document.
+
+### 🟢 DOCX BOQ extraction — `python-docx` service + legacy-`.doc` rejection (`automated-tested` 2026-11-29)
+
+Fourth format in the Document Intelligence Pipeline — DOCX BOQ reading, following the same shape as Excel + CSV: alias-driven header mapping, parent-row skipping, cell-level source evidence, idempotent re-parse.
+
+**New dependency:**
+- `python-docx 1.2.0` (plus transitive `lxml 6.2.0`); declared `python-docx>=1.1,<2.0` in [backend/requirements.txt](../backend/requirements.txt).
+- Install verified; `pip_audit -r requirements.txt` → **`No known vulnerabilities found`** before + after. No other package touched.
+
+**New service** — [backend/app/services/parsing_docx.py](../backend/app/services/parsing_docx.py), ~190 LOC:
+- `parse_boq_docx(path, original_filename)` → same `ParseBoqResult` as other formats; persistence layer untouched.
+- `extract_docx_metadata(path)` → `{format, table_count, paragraph_count}` for the `/documents/{id}/extract` endpoint.
+- Reuses `_match_header_label` from `parsing_excel` and `_try_number` from `parsing_csv` — one alias table + one numeric parser cover all three formats.
+- **Multi-table handling**: iterates every top-level table in document order; each table whose header row matches ≥3 recognised labels contributes its priced rows. Tables without recognised headers are ignored silently (metadata blocks, signature blocks, unrelated content). `line_no` runs sequentially 1..N across all contributing tables.
+- **Merged-cell dedupe**: python-docx repeats merged-cell text across every spanned cell. `_table_rows_dedup_merged` tracks per-row `_tc` object identity so a merged cell shows text only in its anchor column; duplicates become blank.
+- **Priced-row criterion** mirrors Excel/CSV: numeric Sl.No. + numeric Estimated Rate > 0 + non-empty text Description. Parent rows (numeric Sl.No. but no Estimated Rate) are skipped and counted in `skipped_parent_rows:<n>`. Blank rows silently skipped.
+- **Source evidence**: `source_ref = {filename, sheet: "table_<i>", docx_table, docx_row, sl_no, cells: {description, quantity, unit, estimated_rate, [item_code, total_amount]}, columns, estimated_rate, [estimated_total_amount]}`. Cell refs are synthetic `"table_<i> R<row> C<col>"` strings.
+- **Nested tables**: deliberately NOT parsed in V1; python-docx exposes nested tables inside parent cells but we iterate only `doc.tables` (top-level). Nested-table detection could be added later if real samples demand it.
+
+**Legacy `.doc` handling:**
+- `python-docx` cannot read OLE2 `.doc`. The parser and metadata extractor raise `ParseError("legacy_doc_not_supported:save_as_docx")` with a clear operator-facing reason.
+- `/extract` has an explicit `.doc` branch (before PDF fallthrough) that persists `parse_status='failed'` + `extraction_error="legacy_doc_not_supported:save_as_docx"`.
+- Frontend `accept` attribute in both [ProjectDetail.tsx:451](../frontend/src/pages/ProjectDetail.tsx:451) and [Documents.tsx:220](../frontend/src/pages/Documents.tsx:220) changed from `.pdf,.xlsx,.xls,.csv,.docx,.doc` → `.pdf,.xlsx,.xls,.csv,.docx` so the UI no longer implies `.doc` support.
+- Backend upload allowlist still accepts `.doc` (one line in `storage.py`): dropping it would break the existing `test_extract_unsupported_extension_marks_failed` semantic. Instead the test's fixture flipped from `.docx` (now supported) to `.doc` (explicitly rejected at /extract with the new message) — test's intent preserved, subject updated.
+
+**API dispatch** — [backend/app/api/documents.py](../backend/app/api/documents.py):
+- `/extract` branches: `.pdf` → PyMuPDF (unchanged); `.xls/.xlsx` → Excel; **`.doc` → explicit legacy-reject**; **`.docx` → `extract_docx_metadata`**; `.csv` → CSV; else → fall through to PDF path (honest `unsupported_extension:<ext>` failure).
+- `/parse-items` for BOQ: added `.docx` → `parse_boq_docx`; existing branches unchanged.
+
+**Files changed:**
+- [backend/requirements.txt](../backend/requirements.txt) — one line.
+- [backend/app/services/parsing_docx.py](../backend/app/services/parsing_docx.py) — new, 190 LOC.
+- [backend/app/api/documents.py](../backend/app/api/documents.py) — one import + two dispatch branches (`.doc` reject + `.docx` extract) in `/extract`; one additional branch in `/parse-items`.
+- [backend/tests/test_parsing_docx.py](../backend/tests/test_parsing_docx.py) — new, 15 tests.
+- [backend/tests/test_extraction.py](../backend/tests/test_extraction.py) — existing `test_extract_unsupported_extension_marks_failed` re-targeted from `.docx` to `.doc` with the new explicit message.
+- [frontend/src/pages/ProjectDetail.tsx](../frontend/src/pages/ProjectDetail.tsx) — `accept` attr drops `.doc`.
+- [frontend/src/pages/Documents.tsx](../frontend/src/pages/Documents.tsx) — same.
+- [docs/PROJECT_STATUS.md](../docs/PROJECT_STATUS.md) — top banner + this entry.
+
+**Tests + results (2026-11-29):**
+- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_parsing_docx.py -q` → **15 passed, 1.66 s**.
+- `cd backend && .venv/Scripts/python.exe -m pytest -q` → **321 passed, 1 pre-existing Starlette warning, 22.23 s** (was 306; +15; zero regressions).
+- `cd backend && .venv/Scripts/python.exe -m pip_audit -r requirements.txt` → **`No known vulnerabilities found`**, exit 0 (both before + after the install).
+- `cd frontend && npm test` → **86 passed / 86 across 15 test files, 17.64 s** (unchanged; no frontend test depended on `.doc` being in the accept attr).
+- `cd frontend && npm run build` → exit 0, `✓ 1659 modules transformed, built in 6.11 s`, `dist/assets/index-*.js 455.21 kB (gz 133.53 kB)`.
+
+**Behaviour covered by tests:**
+- Single-table happy path (priced + parent + blank rows).
+- Source-evidence schema (filename, docx_table, docx_row, R/C cell refs, original header names).
+- Multiple tables concatenated by document order, line_no sequential across all.
+- A table without recognised headers is ignored, not conflated with a real BOQ table.
+- Merged-cell dedupe skips ambiguous row (honest skip rather than fabricating a value).
+- Legacy `.doc` → `ParseError` + extract endpoint returns `legacy_doc_not_supported:save_as_docx`.
+- Unknown extension → `ParseError`.
+- Paragraph-only document → `unsupported_boq_layout:no_tables_in_docx`.
+- Tables present but no headers anywhere → `unsupported_boq_layout:no_table_with_headers`.
+- Corrupt DOCX → `ParseError("open_failed:*")`.
+- Per-row `missing_quantity` / `missing_unit` warnings.
+- `extract_docx_metadata` shape + `.doc` rejection.
+- HTTP E2E: POST documents → /extract → /parse-items → 3 priced items (1 parent skipped); re-parse remains 3 rows, no duplicates.
+- HTTP legacy-`.doc`: upload (allowed), extract (failed with the new explicit message).
+
+**Explicit limitations (honest):**
+- **Real-world DOCX compatibility unverified**. All fixtures are synthetic (python-docx-authored). A government-tender `.docx` has not been exercised. Flagged as the one open gap of this slice.
+- **Nested tables are not parsed**. Rare in practice; would need a separate pass.
+- **Macros never executed** (python-docx does not evaluate them; aligns with the project's privacy stance).
+- **`.doc` upload is still allowed by the backend allowlist** — explicit by design so the user sees the Save-As-DOCX reason at extract time rather than a bare 415 at upload. Frontend accept attr no longer suggests `.doc` is accepted.
+- **No new migration** (none needed — `source_ref` is JSONB, schema shape unchanged).
+- **No production touched**. The deployed Golden Demo project `78950ff3-…` has had no DOCX upload.
+
+**Scope boundaries respected:** no OCR, no nested-table parsing, no macro execution, no new migration, no production or `.env` change, no server start, no Git action.
+
+### 🟢 CSV BOQ workflow — local browser verification (`manually-tested locally` 2026-11-29)
+
+Scope: promotes the CSV BOQ slice from `automated-tested` to `manually-tested locally` — **NOT** `manually-tested in production`. The live Render + Vercel pair and the deployed Golden Demo project were not exercised this turn.
+
+**What was verified in a real browser against the local dev stack** (uvicorn + Vite + local Postgres; all steps performed by the user):
+
+1. `backend/storage/BOQ_golden_probe.csv` (produced by the earlier xlrd-exported `BoQ1` sheet; 75 rows × 55 cols, UTF-8, comma-delimited; field-level equivalence with the source `.xls` confirmed in the prior comparison turn) uploaded through the React UI — upload succeeded; the document row appeared with `type=BOQ`, `parse_status=PENDING`.
+2. **Extract** completed; status pill flipped `PENDING → PARSED`. (The toast will again read `"Extracted 0 pages · 0 chars."` — cosmetic quirk: CSV has no PyMuPDF-measured pages/chars; not a defect.)
+3. **Parse Items** returned `items_count=48` + `doc_warnings` containing `skipped_parent_rows:12` — same per-sheet count as the XLS path.
+4. **Project total after CSV upload**: **96 BOQ rows** on-screen (48 from the original XLS upload that happened earlier today + 48 from the CSV). Confirms the two documents produce fully independent `BoqItem` rows, as required — no cross-document deduplication, each row carries its own `source_document_id`.
+5. Clicking **Parse Items** on the CSV document a second time: `items_count=48`, project total still **96**. **Zero duplicates** — the backend's scoped pre-delete in `_persist_boq_items` wipes only the re-parsed document's prior rows, leaving the XLS document's 48 rows untouched.
+
+**Explicit distinction from production** (same stance as the Excel manual verification):
+- `manually-tested locally`: the code at local HEAD on `main`, served by local uvicorn + Vite, against a disposable local project in local Postgres. The CSV fixture was the xlrd-exported `BOQ_golden_probe.csv`, not an independently-sourced CSV.
+- **NOT** `manually-tested` for production. No Vercel-served frontend. No Render-served backend. No Neon DB. The deployed Golden Demo project `78950ff3-…` was **not uploaded to, extracted on, parsed on, or modified in any way** this turn.
+- Production readiness still requires: (a) a backend redeploy with the CSV-dispatch code, (b) a repeat of this five-step procedure against `https://procureai-neon.vercel.app` → `https://procureai-nx5e.onrender.com`.
+
+**Scope boundaries respected**:
+- No source code, test, dependency, `.env`, DB, migration, server, or Git change this turn.
+- No production touched; no deployment claim made.
+- Existing project records not modified by this doc update (the 96-row total was created during the user's manual walkthrough and is the state of a local scratch project, not production).
+- `docs/PROJECT_STATUS.md` is the only file edited.
+
+### 🟢 CSV BOQ extraction — stdlib-only, UTF-8 + BOM, header-label mapping (`automated-tested` 2026-11-29)
+
+Third format in the Document Intelligence Pipeline. **No new dependency** — stdlib `csv` + `io` + the openpyxl column-letter helper (already installed).
+
+**New service** — [backend/app/services/parsing_csv.py](../backend/app/services/parsing_csv.py):
+- `parse_boq_csv(path, original_filename)` → same `ParseBoqResult` as PDF/Excel paths; persistence unchanged.
+- `extract_csv_metadata(path)` → `{format, encoding, row_count, max_col_count}`.
+- Reuses `_match_header_label` from `parsing_excel` so the alias table is single-source.
+- Opens with `encoding="utf-8-sig"` — Excel-exported CSVs that ship with a UTF-8 BOM parse without corrupting the first header label.
+- Thousands commas inside quoted number cells (`"1,200"`, `"1,500.50"`, `"1,800,600"`) are stripped before `Decimal()` conversion. Verified in test.
+- Priced-row criterion mirrors the Excel parser: numeric Sl.No. + numeric Estimated Rate > 0 + non-empty text Description.
+- Source evidence: `source_ref = {filename, sheet: "csv", csv_row, sl_no, cells: {description, quantity, unit, estimated_rate, [item_code, total_amount]}, columns: {canonical: original_header_name}, estimated_rate, [estimated_total_amount]}`. Cell letters are synthetic Excel-style (`B2`, `C2`, …) derived from column index via openpyxl's `get_column_letter`.
+
+**API dispatch** — [backend/app/api/documents.py](../backend/app/api/documents.py):
+- `POST /documents/{id}/extract` adds a `.csv` branch between the existing `.pdf` and `.xls/.xlsx` branches. On failure, persists `{"error": "csv_<reason>", "extractor": "stdlib-csv"}`. On success, flips `parse_status='parsed'` with `{format, encoding, row_count, max_col_count}` in `Document.extracted`.
+- `POST /documents/{id}/parse-items` for BOQ: `.csv` → `parse_boq_csv`. `.xls`/`.xlsx` and `.pdf` paths unchanged.
+
+**One existing test updated** — [backend/tests/test_extraction.py:121](../backend/tests/test_extraction.py:121) `test_extract_unsupported_extension_marks_failed`: switched its fixture from `.csv` (now supported) to `.docx` (still unsupported by any extractor), preserving the test's intent that an allowlist-only extension produces a honest `extraction_error` starting with `unsupported_extension:`.
+
+**Files changed:**
+- [backend/app/services/parsing_csv.py](../backend/app/services/parsing_csv.py) — new, ~160 LOC.
+- [backend/app/api/documents.py](../backend/app/api/documents.py) — one import + one dispatch branch in each of `/extract` and `/parse-items`.
+- [backend/tests/test_parsing_csv.py](../backend/tests/test_parsing_csv.py) — new, 13 tests.
+- [backend/tests/test_extraction.py](../backend/tests/test_extraction.py) — one test's fixture extension updated.
+
+**Tests + results (2026-11-29):**
+- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_parsing_csv.py -q` → **13 passed, 1.07 s**.
+- `cd backend && .venv/Scripts/python.exe -m pytest -q` → **306 passed, 1 pre-existing Starlette warning, 22.58 s** (was 293; +13; zero regressions). The first run surfaced the one test that depended on `.csv` being unsupported; the fix (change fixture to `.docx`) is a strict preservation of that test's intent, not a weakening.
+- `cd backend && .venv/Scripts/python.exe -m pip_audit -r requirements.txt` → **`No known vulnerabilities found`**, exit 0.
+
+**Coverage pinned by the new tests:**
+- Encoding: plain UTF-8, UTF-8 BOM (Excel export), Unicode body characters (e.g. `≥`).
+- Parent / blank-row skipping + per-row `missing_quantity` / `missing_unit` warnings.
+- Thousands-comma numeric parsing (quantity, estimated_rate, total_amount).
+- Source-ref shape (filename, `csv_row`, Excel-style cell letters, column header map).
+- Missing required header → explicit `missing_header_columns` doc warning.
+- Empty file → `empty_csv` doc warning.
+- No header row → `unsupported_boq_layout` doc warning.
+- Unknown extension → `ParseError`.
+- `extract_csv_metadata` returns correct `format`/`encoding`/`row_count`/`max_col_count`.
+- HTTP E2E: `POST /documents → /extract → /parse-items` round-trip through TestClient, items persisted to `BoqItem`, idempotent re-parse (second call yields identical count, no duplicates).
+
+**Honest limitations:**
+- **Only comma-delimited CSV**. No automatic dialect sniffing (`csv.Sniffer` is unreliable on short / numeric headers). Semicolon / tab / pipe delimited files will produce `unsupported_boq_layout:no_header_row` or `missing_header_columns`. Explicit by design; `csv.Sniffer` can be added in a later task if real samples demand it.
+- **No non-UTF-8 encodings** (ISO-8859-1, Windows-1252). Opening with `utf-8-sig` would raise `UnicodeDecodeError`, which becomes `open_failed:UnicodeDecodeError` via the general `except`. Not tested explicitly in this task (low priority — most modern BOQ exports are UTF-8).
+- **No live-browser verification** of the CSV path in this turn. The HTTP TestClient path is pinned; the live Vercel + Render redeploy will need its own manual confirmation per the standing "local vs production" distinction.
+
+**Scope boundaries respected:** no new dependency, no XLS/XLSX/PDF parser redesign, no DOCX, no OCR, no production or `.env` change, no migration, no server start, no Git action.
+
+### 🟢 Excel BOQ workflow — local browser verification (`manually-tested locally` 2026-11-29)
+
+Scope: promotes the Excel BOQ slice from `automated-tested` to `manually-tested locally` — **NOT** `manually-tested in production`. The live Render + Vercel pair and the deployed Golden Demo project `78950ff3-…` were not exercised this turn.
+
+**What was verified in a real browser against the local dev stack** (uvicorn on :8000 + Vite on :5173, same-origin via Vite proxy; all steps performed by the user):
+
+1. Original `.xls` uploaded through the React UI — upload succeeded; the document row appeared with `type=BOQ`, `parse_status=PENDING`.
+2. **Extract** completed; status pill flipped `PENDING → PARSED`. (As documented in the earlier slice: the on-screen toast reads `"Extracted 0 pages · 0 chars."` — honest for Excel, which has neither pages nor char counts; the backend returns `page_count=null`, `chars_extracted=null`. Not a defect; cosmetic copy quirk flagged for a future tweak.)
+3. **Parse Items** returned `items_count=48` + `doc_warnings` containing `skipped_parent_rows:12` — matching the automated-tested acceptance.
+4. After **refresh**, the BOQ Items table on `ProjectDetail` showed all 48 rows with descriptions, quantities, and units rendered correctly.
+5. Clicking **Parse Items** a second time + refresh: items_count still 48, on-screen row count still 48. **No duplicate rows** — the backend's scoped pre-delete in `_persist_boq_items` is working against Excel-sourced items too.
+6. Manual spot-checks of representative rows confirmed descriptions, quantities and units match the source workbook.
+
+**Explicit distinction from production:**
+- `manually-tested locally`: the code at local HEAD on `main`, served by local uvicorn + Vite, against a disposable scratch project in local Postgres.
+- **NOT** `manually-tested` for production. No Vercel-served frontend. No Render-served backend. No Neon DB. The deployed Golden Demo project `78950ff3-…` was **not uploaded to, extracted on, parsed on, or modified in any way** this turn.
+- Production readiness requires: (a) a redeploy of the backend to pick up the Excel-dispatch code, (b) a redeploy of the frontend if any UI copy changes land, (c) a repeat of this seven-step procedure against `https://procureai-neon.vercel.app` with the live Render origin.
+
+**No code change made** per the task's "no source-code changes unless a reproducible UI defect is found" rule. The cosmetic `"Extracted 0 pages · 0 chars."` copy is not a defect — the flow works end-to-end; the message is just honest about Excel not having PyMuPDF-measured pages/chars.
+
+**Scope boundaries respected:**
+- No source code, test, dependency, `.env`, DB, migration, server, or Git change this turn.
+- No production touched; no deployment claim made.
+- `docs/PROJECT_STATUS.md` is the only file updated.
+
+### 🟢 Excel BOQ extraction — HTTP-level E2E against the Golden Demo (2026-11-29, extension)
+
+Follow-up to the parser slice earlier today. Closes the "HTTP-layer dispatch via TestClient not exercised" gap flagged in the prior handoff.
+
+**New tests** appended to [backend/tests/test_parsing_excel.py](../backend/tests/test_parsing_excel.py):
+
+- `test_http_upload_extract_parse_golden_demo_xls_persists_48_items` — uploads the real `.xls` via `POST /documents` (multipart form-data; test fixture's `storage_root` intercepts, real file not modified), calls `/extract` (Excel branch — asserts `parse_status='parsed'` + `page_count/chars_extracted` null), calls `/parse-items`, asserts `items_count == 48` + `skipped_parent_rows:12` warning, reads back `BoqItem` rows directly from the test DB session, asserts every row carries `source_ref.sheet == "BoQ1"` / `filename` / `excel_row > 11` / `cells` containing `{description, quantity, unit, estimated_rate, total_amount}`, pins three representative rows against Nov 27 probe values (`excel_row 14` rate `1704.0` total `259008.0`; `excel_row 71` rate `285000.0`; `excel_row 72` rate `2500.0`), then calls `/parse-items` a second time and **asserts still exactly 48 rows** (idempotence via `_persist_boq_items`'s pre-insert scoped-delete).
+- `test_http_parse_items_excel_doc_requires_parsed_status` — asserts 409 when `/parse-items` is called before `/extract` on an Excel upload (parity with the PDF pre-condition path).
+
+Both tests skip when the real `.xls` is absent (CI / fresh clones).
+
+**Tests + results (2026-11-29):**
+- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_parsing_excel.py -q` → **23 passed, 1.13 s** (was 21; +2 HTTP E2E).
+- `cd backend && .venv/Scripts/python.exe -m pytest -q` → **293 passed, 1 pre-existing Starlette warning, 20.84 s** (was 291; +2; zero regressions).
+- `cd frontend && npm test` → **86 passed / 86 across 15 test files, 16.39 s** (unchanged — no frontend change).
+
+**What this closes vs the prior Excel slice:**
+- ✅ HTTP-dispatch path exercised (previously code-reviewed only).
+- ✅ `_persist_boq_items` idempotence verified against the real 48-row workbook.
+- ✅ 409 pre-condition confirmed intact for Excel documents.
+- ✅ Source-cell references verified on every one of the 48 persisted rows (schema shape, not just sampled).
+
+**Still NOT done** (unchanged from the prior slice's gaps):
+- No live-browser verification against the deployed Render + Vercel pair. Local TestClient only.
+- Full 48-row cell-by-cell copy hasn't been pinned (three representative rows + schema-shape invariants pinned; the other 45 rely on the service-layer unit tests).
+- Live Golden Demo project `78950ff3-…` on production **not modified**.
+
+**Scope boundaries respected:**
+- No new dependency, no application code outside the test file, no DB / `.env` / server / Git change, no production touched.
+
+### 🟢 Excel BOQ extraction — `.xls` + `.xlsx` with header-label column mapping (`automated-tested` 2026-11-29)
+
+Pipeline Phase 1 lands. The Golden Demo IIT BHU workbook now extracts **exactly 48 priced rows**, verified against the Nov 27 read-only inspection's cell values.
+
+**New service module** — [backend/app/services/parsing_excel.py](../backend/app/services/parsing_excel.py):
+- `parse_boq_excel(path, original_filename)` → `ParseBoqResult` (same dataclass as PDF path; persistence is unchanged).
+- `extract_excel_metadata(path)` → minimal sheet metadata so `/documents/{id}/extract` can transition Excel uploads to `parse_status='parsed'`.
+- `.xls` via `xlrd 2.0.2`, `.xlsx` via `openpyxl 3.1.5`. Both converge into one canonical `_CanonRow` shape; row/column handling is format-agnostic from there.
+- **Sheet picker**: name starts with `BoQ`/`BOQ` or contains `"bill of quantit"` → first choice; else first sheet with a recognisable header row.
+- **Header row discovery**: first row (within the first 30) that contains ≥3 recognised header labels. No fixed row positions.
+- **Header aliases**: case-insensitive, whitespace-collapsed, prefix-match; handles trailing noise like `"Estimated Rate in Rs. P."` and `"TOTAL AMOUNT With Taxes in Rs. P."`. Longest alias wins.
+- **Priced-row criterion**: numeric Sl.No. AND numeric Estimated Rate > 0 AND non-empty TEXT Description. Cleanly excludes parent/category rows, column-ordinal rows some tender templates include (row 12 in the Golden Demo — all cells numeric so the TEXT-desc rule skips it), and blank spacer rows.
+- **Source evidence per row**: `{filename, sheet, excel_row, sl_no, cells: {desc, qty, unit, estimated_rate, [item_code, total_amount]}, estimated_rate, estimated_total_amount}`. Cell letters are the real Excel positions, not synthetic.
+- **Estimated rate / total kept separate from bidder bid rates** — stored under their own keys in `source_ref`, never as `quantity` / `unit_price` on the item itself. Downstream consumers must not conflate the authority's reference figure with a supplier bid.
+
+**API dispatch** — [backend/app/api/documents.py](../backend/app/api/documents.py):
+- `POST /documents/{id}/extract` branches on `storage_ref` extension: PDFs → `extract_pdf_text` (unchanged); `.xls`/`.xlsx` → `extract_excel_metadata` + `parse_status='parsed'` with `{format, sheets:[{name,row_count,max_col_idx_populated}]}` persisted to `Document.extracted`.
+- `POST /documents/{id}/parse-items` for BOQs now dispatches: `.pdf` → existing `parse_boq` (synthetic-dataset layout only); `.xls`/`.xlsx` → `parse_boq_excel`. Quotation Excel support is **NOT** in scope this turn — only BOQ.
+- Zero change to persistence (`_persist_boq_items`), downstream matching, SpecCheck, BidLevel, RiskGraph, DecisionTrace, review.
+
+**Files changed:**
+- [backend/app/services/parsing_excel.py](../backend/app/services/parsing_excel.py) — new, ~280 LOC.
+- [backend/app/api/documents.py](../backend/app/api/documents.py) — two dispatch branches + one import.
+- [backend/tests/test_parsing_excel.py](../backend/tests/test_parsing_excel.py) — new, 21 tests.
+
+**Golden Demo verification** (via the `test_golden_demo_xls_extracts_exactly_48_priced_rows` test, gated on local presence of the gitignored real file):
+- Extracted **48 priced rows** (acceptance met).
+- Excel row 14 → `estimated_rate = "1704.0"`, `estimated_total_amount = "259008.0"` ✅
+- Excel row 71 → `estimated_rate = "285000.0"`, `estimated_total_amount = "570000.0"` ✅
+- Excel row 72 → `estimated_rate = "2500.0"` ✅
+- `doc_warnings` includes `"skipped_parent_rows:12"` — matches the 12 unpriced category rows the Nov 27 inspection identified.
+- Sanity-checked first + middle + last items via a live probe script before the test was written; values match end-to-end.
+- Column M (`BASIC RATE In Figures To be entered by the Bidder`) is empty on every priced row in the live workbook, as flagged on Nov 27 — the parser correctly leaves `basic_rate`-like fields out of the ParsedBoqItem shape (quantity + unit are what items.py carries; the authority's rate goes into `source_ref` for evidence).
+
+**Synthetic-fixture tests** (21):
+- Normalisation + header-alias matching (3).
+- Priced-row only extraction, parent-row and column-ordinal row skip, line_no is 1..N sequential (3).
+- Source-ref carries sheet + Excel row + real cell letters (1).
+- Unknown extension raises `ParseError` (1).
+- Missing required headers → `missing_header_columns` doc-warning + 0 items (1).
+- Non-BOQ sheet name without headers → `no_boq_sheet_detected` (1).
+- Numeric desc row is never treated as priced (1).
+- Missing qty / unit → per-row warnings (2).
+- Metadata extractor shape (1).
+- Golden Demo end-to-end (1, local-only, skips in CI).
+- Plus 7 parametrised header-alias cases.
+
+**Tests + results (2026-11-29):**
+- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_parsing_excel.py -q` → **21 passed, 0.30 s**.
+- `cd backend && .venv/Scripts/python.exe -m pytest -q` → **291 passed, 1 pre-existing Starlette warning, 20.40 s** (was 270; +21; zero regressions).
+- `cd backend && .venv/Scripts/python.exe -m pip_audit -r requirements.txt` → **`No known vulnerabilities found`**, exit 0. No new dep this turn.
+
+**Honest limitations:**
+- Column M (`basic_rate`) is bidder-fill; this parser extracts the authority's Estimated Rate (col F) and Total (col BA/BB) only. Supplier bid data must come from a separately-uploaded supplier quotation (PDF or XLSX — Excel quotation support not yet implemented).
+- Specification column (BOQ PDF parser's `specification` attribute) does NOT exist in XLSX; set to `None` on every row.
+- The Golden Demo's 48 priced rows carry a non-contiguous Sl.No. sequence (parent rows share Sl.No. with their children). `ParsedBoqItem.line_no` is the sequential 1..48 priced-row counter — the original Sl.No. is preserved in `source_ref.sl_no`.
+- Downstream (matching, SpecCheck, BidLevel) still needs `attributes` seeding per project — unchanged from the existing flow; the seeder service is admin-only.
+- Live Golden Demo project `78950ff3-e871-4791-86c7-ac6ad7220957` was **not modified** this turn. The `backend/storage/9fc77d9bab0041c8b58746da8e06b754.xls` fixture was read-only; its rows were not inserted into any DB.
+
+**Scope boundaries respected:**
+- No new dependency installed. `xlrd` and `openpyxl` were added in the previous two turns.
+- No OCR, CSV, DOCX, PDF-parser change, database redesign, migration, production or Git operation.
+- No `.env` touched.
+
+### 🟢 `xlrd` dependency added + legacy Golden Demo workbook inspected (read-only, 2026-11-27)
+
+Narrow preparation step for the Document Intelligence Pipeline. Enables read-only inspection of the IIT BHU Golden Demo workbook which is in the legacy `.xls` (BIFF / OLE2) format — `openpyxl` cannot read it (xlsx-only). **No parser implementation yet** per task scope.
+
+**Files changed:**
+- [backend/requirements.txt](../backend/requirements.txt) — one line added: `xlrd>=2.0.1,<3.0            # Legacy .xls (BIFF) read-only — read-only workbook inspection + Golden Demo fixture support; xlrd 2.x dropped xlsx so there is no overlap with openpyxl`.
+- [docs/PROJECT_STATUS.md](../docs/PROJECT_STATUS.md) — top banner + this entry.
+
+**Compatibility check** (before install):
+- `pip index versions xlrd` → latest `2.0.2`; xlrd 2.x is pure-Python, no C deps, documented to run on Python 3.13.
+
+**Pip-audit baseline BEFORE install**:
+- `./.venv/Scripts/python.exe -m pip_audit -r requirements.txt` → **`No known vulnerabilities found`**, exit 0.
+
+**Install** (into `backend/.venv` only):
+- `./.venv/Scripts/python.exe -m pip install "xlrd>=2.0.1,<3.0"` → `Successfully installed xlrd-2.0.2`, exit 0. No transitive deps.
+- `./.venv/Scripts/python.exe -c "import xlrd, sys; print('xlrd', xlrd.__version__, 'python', sys.version.split()[0])"` → `xlrd 2.0.2 python 3.13.7`.
+
+**Pip-audit AFTER install**:
+- `./.venv/Scripts/python.exe -m pip_audit -r requirements.txt` → **`No known vulnerabilities found`**, exit 0. `xlrd 2.0.2` has no known advisory.
+
+**Backend test suite** (regression):
+- `./.venv/Scripts/python.exe -m pytest -q` (from `backend/`) → **270 passed, 1 pre-existing Starlette warning, 20.28 s**. Zero regressions from the dep install.
+
+**Workbook inspection** (`backend/storage/9fc77d9bab0041c8b58746da8e06b754.xls`, 424 960 bytes):
+
+File identity:
+- Magic bytes `d0 cf 11 e0 a1 b1 1a e1` — OLE2 Compound Binary (legacy BIFF `.xls`).
+- Not committed (sits under `backend/storage/`, which is in `.gitignore`).
+
+Sheet summary:
+- **`BoQ1`** — 75 rows × 243 columns, 0 merged cells, 60 populated column indices (mostly `A`–`BC` + a spillover group `IE`–`II` holding dropdown-source lists).
+- **`Macros`** — 6 rows × 5 columns (embedded Excel 4 macro sheet; not relevant to BOQ data).
+
+Header row — **Excel row 11** (index 10). Verified column mapping:
+
+| Col | Header |
+|---|---|
+| A | `Sl. No.` |
+| B | `Item Description` |
+| C | `Item Code / Make` |
+| D | `Quantity` |
+| E | `Units` |
+| F | `Estimated Rate in Rs. P.` |
+| M | `BASIC RATE In Figures To be entered by the Bidder Rs. P` |
+| BA | `TOTAL AMOUNT With Taxes in Rs. P.` |
+| BB | `TOTAL AMOUNT With Taxes in Rs. P.` (duplicate column) |
+| BC | `TOTAL AMOUNT in Words` |
+
+Pre-data rows (skip when parsing):
+- Rows 1–9 — tender metadata (`Percentage BoQ`, `Tender Inviting Authority`, `Name of Work`, `Contract No`, `PRICE SCHEDULE` notice, etc.).
+- Row 10 — type-hint row (`NUMBER #`, `TEXT #`, etc. per column).
+- Row 11 — header labels (above).
+- Row 12 — column-ordinal row (A=1, B=2, …, BC=55) — NOT data; a false-positive risk for any naive `A is numeric` scan.
+
+Data rows: **Excel rows 13 through 72**. Of those:
+
+- **48 priced data rows** — numeric Sl.No. in column A AND numeric Estimated Rate in column F (criterion for "priced"). Exactly matches the task's acceptance target.
+- **12 unpriced rows with a numeric Sl.No.** — parent/category rows for hierarchical items (Sl.No. values `1, 2, 7, 8, 9, 10, 11, 12, 20, 21, 33, 34` each had both a parent row and 1+ priced child rows). Pattern mirrors the PDF's hierarchical layout observed in the earlier parser audit.
+- Any parser MUST exclude Excel row 12 explicitly (the column-ordinal row) OR filter by header-row position + require F to be numeric. Both approaches close the false positive.
+
+Representative priced rows (Excel row number, Sl.No., Estimated Rate F, Basic Rate M, Total BA):
+
+- Row 14 — SlNo 1, F=1704.0, M="", BA=259008.0
+- Row 16 — SlNo 2, F=311.0, M="", BA=174160.0
+- Row 68 — SlNo 34, F=866.0, M="", BA=43300.0
+- Row 70 — SlNo 35, F=3055.0, M="", BA=229125.0
+- Row 71 — SlNo 36, F=285000.0, M="", BA=570000.0
+- Row 72 — SlNo 37, F=2500.0, M="", BA=2500.0
+
+Observation: column M (`BASIC RATE In Figures To be entered by the Bidder`) is **empty on every priced row** — this is the bidder-fill column; the uploaded workbook has only the authority's Estimated Rate (F) and TOTAL AMOUNT (BA). A parser consuming this specific workbook must treat `basic_rate` as reviewer-supplied downstream, not extractable from this file.
+
+Columns `IE`–`II` (indices 238–242) carry a side **dropdown-source list** (e.g. `"item1"`, `"Construction of chamber for 100mm sluice plates"`) and are NOT line data. A parser must restrict the column scan to `A..BC` (indices 0–54), not read all 243 columns.
+
+**Not performed** (per task scope — inspection only):
+- No parser code written.
+- No workbook modification, conversion, or save.
+- No downstream `BoqItem` row written.
+
+**Scope boundaries respected**: no other dep installed (openpyxl + xlrd + their transitive et-xmlfile + nothing else); no application code touched; no DB / `.env` / server / Git action.
+
+### 🟢 `openpyxl` dependency added for the XLSX pipeline (2026-11-27)
+
+Narrow preparation step for the Document Intelligence Pipeline — enables the XLSX branch of the format-aware extractor without changing any application code yet.
+
+**Files changed:**
+- [backend/requirements.txt](../backend/requirements.txt) — one line added: `openpyxl>=3.1,<4.0          # XLSX (worksheet / row / cell) extraction for the Document Intelligence Pipeline`.
+- [docs/PROJECT_STATUS.md](../docs/PROJECT_STATUS.md) — top banner + this entry.
+
+**Install into `backend/.venv` only** (verbatim pip output tail):
+- `Downloading openpyxl-3.1.5-py2.py3-none-any.whl (250 kB)`
+- `Downloading et_xmlfile-2.0.0-py3-none-any.whl (18 kB)`
+- `Successfully installed et-xmlfile-2.0.0 openpyxl-3.1.5` (exit 0).
+- One transitive dep (`et-xmlfile 2.0.0`) was pulled in — also pure-Python. No other package installed, upgraded, or removed.
+
+**Verification:**
+- `./.venv/Scripts/python.exe -c "import openpyxl, sys; print('openpyxl', openpyxl.__version__); print('python', sys.version.split()[0])"` → `openpyxl 3.1.5` / `python 3.13.7`.
+- `./.venv/Scripts/python.exe -m pip_audit -r requirements.txt` → **`No known vulnerabilities found`**, exit 0. (The audit run emitted a benign `WARNING:venv:Actual environment location may have moved due to redirects, links or junctions.` — Windows short-path notice from pip-audit's resolver scratch venv, not a finding.)
+- `./.venv/Scripts/python.exe -m pytest -q` (from `backend/`) → **270 passed, 1 pre-existing Starlette `HTTP_413_REQUEST_ENTITY_TOO_LARGE` deprecation warning, 27.21 s**. No regression; same count as before the install.
+
+**Scope boundaries respected:**
+- No application code, test, or configuration changed. The dep is installed but not yet imported anywhere.
+- No `python-docx`, `python-magic`, `pytesseract`, `pandas`, or any other package touched.
+- No DB, migration, `.env`, server, or Git operation.
+- The dep is pure-Python (`openpyxl` + `et-xmlfile`); no native binary; no system-level requirement.
+
+**Why only this one dep:** `openpyxl` is the single blocker on Phase 1 of the Document Intelligence Pipeline (Golden Demo XLSX unblock). `python-docx` is deferred until after Phase 1 lands and DOCX scope is confirmed.
 
 ### 🟢 Projects list — Action column (Edit + Delete) (`automated-tested` 2026-11-26)
 

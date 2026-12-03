@@ -98,3 +98,13 @@ uploads/
 
 # ---------- Impeccable skill state (auto-generated) ----------
 /.impeccable/
+
+# ---------- Offline test certificates (local only) ----------
+.offline-test-certs/
+
+# ---------- Local-only project and handover files ----------
+CLAUDE.md
+PRODUCT.md
+PROJECT_HANDOVER_DOCUMENTATION/
+PROJECT_HANDOVER_DOCUMENTATION.zip
+docs/HANDOFF_*.md

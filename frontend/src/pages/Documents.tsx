@@ -217,7 +217,7 @@ export default function Documents() {
                     id="doc-file"
                     ref={fileInputRef}
                     type="file"
-                    accept=".pdf,.xlsx,.xls,.csv,.docx,.doc"
+                    accept=".pdf,.xlsx,.xls,.csv,.docx"
                     onChange={(e) => setFile(e.target.files?.[0] ?? null)}
                     className={fieldClass}
                     disabled={uploadMutation.isPending}

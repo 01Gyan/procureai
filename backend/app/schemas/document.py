@@ -45,3 +45,23 @@ class DocumentExtractResult(BaseModel):
     page_count: int | None
     chars_extracted: int | None
     extraction_error: str | None
+
+
+class LinkSupplierInput(BaseModel):
+    """Body for POST /documents/{id}/supplier.
+
+    Reviewer explicitly identifies the supplier by UUID. The extracted
+    ``supplier_name_raw`` from the PDF is never trusted on its own — a
+    reviewer must confirm the linkage via this endpoint.
+    """
+
+    supplier_id: UUID
+
+
+class LinkSupplierResult(BaseModel):
+    """Summary returned when a reviewer links a quotation to a supplier."""
+
+    document_id: UUID
+    supplier_id: UUID
+    supplier_name: str
+    quote_items_updated: int

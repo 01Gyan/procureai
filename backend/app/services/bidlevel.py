@@ -9,6 +9,8 @@ logic live elsewhere and are read, never modified.
 
 from __future__ import annotations
 
+from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
@@ -126,19 +128,36 @@ def compute_bidlevel(db: Session, project_id: UUID) -> BidLevelResponse:
         )
     ]
 
-    # Build per-(boq, supplier) cell. Confirmed wins over suggested when both
-    # exist (the matcher produces at most one suggested per pair; a human
-    # confirm/reject replaces it in place, so the second case is defensive).
-    cells_by_boq: dict[UUID, dict[UUID, BidLevelCell]] = {}
+    # Build per-(boq, supplier) cell. A supplier's single quotation usually
+    # has multiple quote lines, so several suggested matches can share a
+    # (boq, supplier) key; we must pick the right one deterministically.
+    # Precedence, strongest first:
+    #   1. confirmed over suggested (a human decision beats a score)
+    #   2. higher similarity_score among same-status candidates
+    #   3. earlier created_at (the first suggestion for this pair)
+    #   4. ItemMatch.id as a stable final tie-breaker
+    # Rejected matches never reach the cell builder.
+    # NOTE: suggested-only cells are still flagged uncomparable (reasons +
+    # cost_basis='uncomputable') inside _build_cell, so no commercial total
+    # is ever computed from a suggested row.
     pickable = {MatchStatus.CONFIRMED.value, MatchStatus.SUGGESTED.value}
-    for m in matches:
-        if m.status not in pickable:
-            continue
+
+    def _match_priority(m: ItemMatch) -> tuple[int, Decimal, Any, str]:
+        status_rank = 0 if m.status == MatchStatus.CONFIRMED.value else 1
+        # Negate so the highest score sorts first on ascending sort().
+        score = -Decimal(m.similarity_score or 0)
+        return (status_rank, score, m.created_at, str(m.id))
+
+    matches_sorted = sorted(
+        (m for m in matches if m.status in pickable), key=_match_priority,
+    )
+    cells_by_boq: dict[UUID, dict[UUID, BidLevelCell]] = {}
+    for m in matches_sorted:
         q = quotes_by_id.get(m.quote_item_id)
         if q is None or q.supplier_id is None:
             continue
-        existing = cells_by_boq.get(m.boq_item_id, {}).get(q.supplier_id)
-        if existing is not None and existing.match_status == MatchStatus.CONFIRMED.value:
+        if cells_by_boq.get(m.boq_item_id, {}).get(q.supplier_id) is not None:
+            # A higher-priority match already placed the cell for this pair.
             continue
         cells_by_boq.setdefault(m.boq_item_id, {})[q.supplier_id] = _build_cell(m, q)
 

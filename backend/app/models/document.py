@@ -53,6 +53,22 @@ class Document(Base, TimestampMixin):
     # Page-indexed extracted text plus extraction metadata (extractor version,
     # extracted_at, error reason on failure). Null until extraction runs.
     extracted: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # T31 MVP-2: owner org = project's org at upload time; uploader org =
+    # org of the user who physically uploaded. Equal for buyer self-uploads,
+    # different for supplier quote uploads into a buyer project. Both NULL
+    # on legacy rows; stamped by MVP-5.
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organization.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    uploader_organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organization.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
 
     project: Mapped["Project"] = relationship(back_populates="documents")
 

@@ -11,11 +11,11 @@ Inspector / Amber client. Any shift to HTTP must land with authN first.
 
 from __future__ import annotations
 
-from app.mcp.server import server
+from app.mcp.server import build_server
 
 
 def main() -> None:
-    server.run(transport="stdio")
+    build_server().run(transport="stdio")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,13 @@ from app.models.document import Document, DocumentParseStatus, DocumentType
 from app.models.project import Project
 from app.models.quote_item import QuoteItem
 from app.models.supplier import Supplier
-from app.schemas.document import DocumentExtractResult, DocumentRead
+from app.schemas.document import (
+    DocumentExtractResult,
+    DocumentRead,
+    LinkSupplierInput,
+    LinkSupplierResult,
+)
+from sqlalchemy import update as sa_update
 from app.schemas.parsing import ParseItemsResult
 from app.services.extraction import (
     PYMUPDF_VERSION,
@@ -31,6 +37,12 @@ from app.services.parsing import (
     parse_boq,
     parse_quotation,
 )
+from app.services.parsing_csv import extract_csv_metadata, parse_boq_csv
+from app.services.parsing_docx import extract_docx_metadata, parse_boq_docx
+from app.services.parsing_excel import extract_excel_metadata, parse_boq_excel
+from app.services.parsing_quote_csv import parse_quote_csv
+from app.services.parsing_quote_docx import parse_quote_docx
+from app.services.parsing_quote_excel import parse_quote_excel
 from app.storage import DocumentStore, DocumentStorageError, get_document_store
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -130,6 +142,103 @@ def extract_document(
 
     file_path = _require_stored_file(store, doc)
     now_iso = datetime.now(timezone.utc).isoformat()
+    ext = file_path.suffix.lower()
+
+    # Excel documents (.xls / .xlsx) are extracted by a sheet-metadata pass
+    # instead of PyMuPDF text layer — they have no concept of pages/chars.
+    if ext in (".xls", ".xlsx"):
+        try:
+            meta = extract_excel_metadata(file_path)
+        except ParseError as exc:
+            reason = f"excel_{exc}"
+            _save_extraction_result(
+                db, doc,
+                parse_status=DocumentParseStatus.FAILED.value,
+                extracted={"error": reason, "extracted_at": now_iso,
+                           "extractor": f"xlrd+openpyxl"},
+            )
+            return DocumentExtractResult(
+                id=doc.id, parse_status=doc.parse_status,
+                page_count=None, chars_extracted=None, extraction_error=reason,
+            )
+        _save_extraction_result(
+            db, doc,
+            parse_status=DocumentParseStatus.PARSED.value,
+            extracted={**meta, "extracted_at": now_iso, "extractor": "xlrd+openpyxl"},
+        )
+        return DocumentExtractResult(
+            id=doc.id, parse_status=doc.parse_status,
+            page_count=None, chars_extracted=None, extraction_error=None,
+        )
+
+    # Legacy .doc (OLE2) is not readable by python-docx — explicit reject with
+    # Save-As-DOCX guidance rather than the generic unsupported_extension fail.
+    if ext == ".doc":
+        reason = "legacy_doc_not_supported:save_as_docx"
+        _save_extraction_result(
+            db, doc,
+            parse_status=DocumentParseStatus.FAILED.value,
+            extracted={"error": reason, "extracted_at": now_iso,
+                       "extractor": "python-docx"},
+        )
+        return DocumentExtractResult(
+            id=doc.id, parse_status=doc.parse_status,
+            page_count=None, chars_extracted=None, extraction_error=reason,
+        )
+
+    # DOCX: table/paragraph counts via python-docx; priced-row parsing runs
+    # later in /parse-items.
+    if ext == ".docx":
+        try:
+            meta = extract_docx_metadata(file_path)
+        except ParseError as exc:
+            reason = f"docx_{exc}"
+            _save_extraction_result(
+                db, doc,
+                parse_status=DocumentParseStatus.FAILED.value,
+                extracted={"error": reason, "extracted_at": now_iso,
+                           "extractor": "python-docx"},
+            )
+            return DocumentExtractResult(
+                id=doc.id, parse_status=doc.parse_status,
+                page_count=None, chars_extracted=None, extraction_error=reason,
+            )
+        _save_extraction_result(
+            db, doc,
+            parse_status=DocumentParseStatus.PARSED.value,
+            extracted={**meta, "extracted_at": now_iso, "extractor": "python-docx"},
+        )
+        return DocumentExtractResult(
+            id=doc.id, parse_status=doc.parse_status,
+            page_count=None, chars_extracted=None, extraction_error=None,
+        )
+
+    # CSV: stdlib csv reader; same pages/chars-null shape as Excel.
+    if ext == ".csv":
+        try:
+            meta = extract_csv_metadata(file_path)
+        except ParseError as exc:
+            reason = f"csv_{exc}"
+            _save_extraction_result(
+                db, doc,
+                parse_status=DocumentParseStatus.FAILED.value,
+                extracted={"error": reason, "extracted_at": now_iso,
+                           "extractor": "stdlib-csv"},
+            )
+            return DocumentExtractResult(
+                id=doc.id, parse_status=doc.parse_status,
+                page_count=None, chars_extracted=None, extraction_error=reason,
+            )
+        _save_extraction_result(
+            db, doc,
+            parse_status=DocumentParseStatus.PARSED.value,
+            extracted={**meta, "extracted_at": now_iso, "extractor": "stdlib-csv"},
+        )
+        return DocumentExtractResult(
+            id=doc.id, parse_status=doc.parse_status,
+            page_count=None, chars_extracted=None, extraction_error=None,
+        )
+
     extractor_tag = f"pymupdf-{PYMUPDF_VERSION}"
 
     try:
@@ -372,9 +481,18 @@ def parse_document_items(
     pdf_path = _require_stored_file(store, doc)
     doc_type = doc.type.lower()
 
+    ext = pdf_path.suffix.lower()
+
     try:
         if doc_type == DocumentType.BOQ.value:
-            boq_result = parse_boq(pdf_path)
+            if ext in (".xls", ".xlsx"):
+                boq_result = parse_boq_excel(pdf_path, original_filename=doc.filename)
+            elif ext == ".csv":
+                boq_result = parse_boq_csv(pdf_path, original_filename=doc.filename)
+            elif ext == ".docx":
+                boq_result = parse_boq_docx(pdf_path, original_filename=doc.filename)
+            else:
+                boq_result = parse_boq(pdf_path)
             count = _persist_boq_items(db, doc, boq_result)
             return ParseItemsResult(
                 document_id=doc.id,
@@ -383,7 +501,14 @@ def parse_document_items(
                 doc_warnings=boq_result.doc_warnings,
             )
         elif doc_type in {DocumentType.QUOTATION.value, DocumentType.RFQ.value}:
-            quote_result = parse_quotation(pdf_path)
+            if ext in (".xls", ".xlsx"):
+                quote_result = parse_quote_excel(pdf_path, original_filename=doc.filename)
+            elif ext == ".csv":
+                quote_result = parse_quote_csv(pdf_path, original_filename=doc.filename)
+            elif ext == ".docx":
+                quote_result = parse_quote_docx(pdf_path, original_filename=doc.filename)
+            else:
+                quote_result = parse_quotation(pdf_path)
             supplier_id, supplier_warning = _match_supplier_by_normalized_name(
                 db, quote_result.supplier_name_raw,
             )
@@ -415,3 +540,94 @@ def parse_document_items(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"parse_failed:{exc}",
         )
+
+
+@router.post(
+    "/{document_id}/supplier",
+    response_model=LinkSupplierResult,
+    tags=["documents"],
+    responses={
+        200: {"description": "Supplier linked; every QuoteItem for the document now carries supplier_id."},
+        400: {"description": "Supplier not found, or document is not a quotation/RFQ."},
+        404: {"description": "Document not found."},
+        409: {"description": "Document has no parsed quote items to link."},
+    },
+)
+def link_document_supplier(
+    document_id: uuid.UUID,
+    payload: LinkSupplierInput,
+    db: Session = Depends(get_db),
+) -> LinkSupplierResult:
+    """Explicitly link an existing quotation document to an existing supplier.
+
+    The extracted ``supplier_name_raw`` from the PDF is never auto-trusted as
+    ground truth — a reviewer identifies the supplier by UUID here, and every
+    ``QuoteItem`` for the document is stamped with that ``supplier_id`` in
+    one transaction. Never creates a supplier row; never mutates data outside
+    the targeted document. Safe to re-run (idempotent) and safe to re-point
+    at a different supplier later (over-writes supplier_id on the same rows).
+    """
+    doc = db.get(Document, document_id)
+    if doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document {document_id} not found.",
+        )
+    if doc.type.lower() not in {DocumentType.QUOTATION.value, DocumentType.RFQ.value}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "not_a_quotation_document",
+                "message": (
+                    f"Document type '{doc.type}' cannot be linked to a supplier. "
+                    "Only 'quotation' and 'rfq' documents carry supplier identity."
+                ),
+                "document_id": str(doc.id),
+                "document_type": doc.type,
+            },
+        )
+
+    supplier = db.get(Supplier, payload.supplier_id)
+    if supplier is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "unknown_supplier",
+                "message": (
+                    f"Supplier {payload.supplier_id} does not exist. Create the "
+                    "supplier via POST /suppliers first, or pick an existing one."
+                ),
+                "supplier_id": str(payload.supplier_id),
+            },
+        )
+
+    # Use a single UPDATE so this is one round-trip and atomic with the
+    # endpoint's implicit commit; ``synchronize_session='fetch'`` keeps any
+    # objects already loaded on this session consistent.
+    result = db.execute(
+        sa_update(QuoteItem)
+        .where(QuoteItem.source_document_id == doc.id)
+        .values(supplier_id=supplier.id)
+        .execution_options(synchronize_session="fetch")
+    )
+    updated = int(result.rowcount or 0)
+    if updated == 0:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "no_quote_items_to_link",
+                "message": (
+                    "This document has no parsed quote items yet. Run "
+                    f"POST /documents/{doc.id}/parse-items first."
+                ),
+                "document_id": str(doc.id),
+            },
+        )
+    db.commit()
+    return LinkSupplierResult(
+        document_id=doc.id,
+        supplier_id=supplier.id,
+        supplier_name=supplier.name,
+        quote_items_updated=updated,
+    )

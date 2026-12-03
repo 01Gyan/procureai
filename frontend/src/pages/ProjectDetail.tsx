@@ -37,16 +37,22 @@ import {
   listAnomalyFlags,
   listBoqItems,
   listComplianceChecks,
+  linkDocumentSupplier,
   listProjectDocuments,
   listProjectMatches,
   listProjects,
   listQuoteItems,
+  listSuppliers,
   overrideComplianceCheck,
   parseDocumentItems,
   rejectMatch,
   reviewAnomalyFlag,
   runAnomalyScan,
   runSpecCheck,
+  seedProjectAttributes,
+  type AttributeSeedResult,
+  type LinkSupplierResult,
+  type Supplier,
   suggestMatches,
   uploadDocument,
   type AnomalyFlagListResult,
@@ -152,6 +158,23 @@ export default function ProjectDetail() {
     for (const d of documentsQuery.data ?? []) m.set(d.id, d);
     return m;
   }, [documentsQuery.data]);
+  // Current supplier per quotation document — derived from the first quote
+  // item found for that document. Supplier identity is stored on QuoteItem,
+  // not Document, so this is the single source of truth. Documents with no
+  // quote items (parse-items not yet run) resolve to null.
+  const currentSupplierByDoc = useMemo(() => {
+    const m = new Map<string, { id: string; name: string } | null>();
+    for (const q of rootQuoteQuery.data ?? []) {
+      if (m.has(q.source_document_id)) continue;
+      m.set(
+        q.source_document_id,
+        q.supplier_id
+          ? { id: q.supplier_id, name: q.supplier_name ?? q.supplier_id }
+          : null,
+      );
+    }
+    return m;
+  }, [rootQuoteQuery.data]);
 
   const [viewerTarget, setViewerTarget] = useState<EvidenceViewerTarget | null>(null);
   const evidenceContextValue = useMemo<EvidenceContextValue>(
@@ -380,6 +403,7 @@ export default function ProjectDetail() {
               <div className="overflow-x-auto">
                 <DocumentTable
                   documents={documents}
+                  currentSupplierByDoc={currentSupplierByDoc}
                   busyId={
                     extractMutation.isPending ? extractMutation.variables ?? null
                     : parseMutation.isPending ? parseMutation.variables ?? null
@@ -448,7 +472,7 @@ export default function ProjectDetail() {
                   id="pd-doc-file"
                   ref={fileInputRef}
                   type="file"
-                  accept=".pdf,.xlsx,.xls,.csv,.docx,.doc"
+                  accept=".pdf,.xlsx,.xls,.csv,.docx"
                   onChange={(e) => setFile(e.target.files?.[0] ?? null)}
                   className={fieldClass}
                   disabled={uploadMutation.isPending}
@@ -478,6 +502,7 @@ export default function ProjectDetail() {
 
       <section id="sec-items"><ItemsSection projectId={id} enabled={projectKnown} /></section>
       <section id="sec-matching"><MatchingSection projectId={id} enabled={projectKnown} /></section>
+      <section id="sec-attribute-seed"><AttributeSeedSection projectId={id} enabled={projectKnown} /></section>
       <section id="sec-speccheck"><SpecCheckSection projectId={id} enabled={projectKnown} /></section>
       <section id="sec-anomaly"><AnomalySection projectId={id} enabled={projectKnown} /></section>
       <section id="sec-riskgraph"><RiskGraphSection projectId={id} enabled={projectKnown} /></section>
@@ -488,6 +513,138 @@ export default function ProjectDetail() {
     </EvidenceContext.Provider>
   );
 }
+
+// ============================================================================
+// Attribute seed — upload the two JSON files that enable SpecCheck.
+// ============================================================================
+
+function AttributeSeedSection({ projectId, enabled }: { projectId: string; enabled: boolean }) {
+  const queryClient = useQueryClient();
+  const [boqFile, setBoqFile] = useState<File | null>(null);
+  const [dsFile, setDsFile] = useState<File | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successResult, setSuccessResult] = useState<AttributeSeedResult | null>(null);
+
+  const mut = useMutation<AttributeSeedResult, Error, { boq: File; ds: File }>({
+    mutationFn: ({ boq, ds }) => seedProjectAttributes(projectId, boq, ds),
+    onSuccess: (res) => {
+      setFormError(null);
+      setSuccessResult(res);
+      setBoqFile(null);
+      setDsFile(null);
+      // Attribute-driven downstream views need to re-run their queries.
+      void queryClient.invalidateQueries({ queryKey: ["project-boq-items", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-quote-items", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-compliance-checks", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-riskgraph", projectId] });
+    },
+    onError: (err) => {
+      setSuccessResult(null);
+      if (err instanceof ApiError && err.status === 400 && err.body
+          && typeof err.body === "object"
+          && (err.body as { detail?: unknown }).detail) {
+        const detail = (err.body as { detail?: unknown }).detail;
+        if (detail && typeof detail === "object" && Array.isArray((detail as { errors?: unknown }).errors)) {
+          const errors = (detail as { errors: string[] }).errors;
+          setFormError(`Attribute file validation failed: ${errors.join("; ")}`);
+          return;
+        }
+        if (typeof detail === "string") {
+          setFormError(`${err.status} · ${detail}`);
+          return;
+        }
+      }
+      setFormError(err instanceof ApiError ? `${err.status} · ${err.message}` : err.message);
+    },
+  });
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!boqFile || !dsFile) {
+      setFormError("Both files are required: BOQ attributes JSON + datasheets JSON.");
+      setSuccessResult(null);
+      return;
+    }
+    setFormError(null);
+    setSuccessResult(null);
+    mut.mutate({ boq: boqFile, ds: dsFile });
+  }
+
+  return (
+    <Panel>
+      <PanelHeader
+        label="ATTRIBUTE SEED"
+        meta={mut.isPending ? "SEEDING…" : undefined}
+      />
+      <PanelBody>
+        <p className="mb-4 border-l-2 border-[var(--accent)] bg-[var(--surface-sunk)] px-3 py-2 text-[12px] text-[var(--ink-600)]">
+          Seeding populates <span className="font-mono">BoqItem.attributes</span> + <span className="font-mono">QuoteItem.attributes</span> so SpecCheck has something to evaluate.
+          Seeding <strong>does NOT establish compliance</strong> — the subsequent SpecCheck run decides compliant / non_compliant / unknown per attribute.
+          Until seeding is done with at least one mandatory attribute, every supplier's eligibility stays <span className="font-mono">"pending"</span> with reason <span className="font-mono">"no_mandatory_attributes_seeded"</span>, and approvals are refused.
+        </p>
+
+        <form onSubmit={handleSubmit} className="grid gap-4 md:grid-cols-2" noValidate aria-label="Attribute seed form">
+          <Field label="BOQ ATTRIBUTES JSON" htmlFor="seed-boq-file" required>
+            <input
+              id="seed-boq-file"
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => setBoqFile(e.target.files?.[0] ?? null)}
+              disabled={!enabled || mut.isPending}
+              data-testid="attribute-seed-boq-file"
+              className={fileInputClass}
+            />
+          </Field>
+          <Field label="DATASHEETS JSON" htmlFor="seed-ds-file" required>
+            <input
+              id="seed-ds-file"
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => setDsFile(e.target.files?.[0] ?? null)}
+              disabled={!enabled || mut.isPending}
+              data-testid="attribute-seed-ds-file"
+              className={fileInputClass}
+            />
+          </Field>
+
+          <div className="md:col-span-2 space-y-3">
+            {formError && <InlineError>{formError}</InlineError>}
+            {successResult && (
+              <InlineSuccess>
+                <div className="font-mono text-[12px]">
+                  Seeded — BoqItem updated: <strong>{successResult.boq_updated}</strong> · QuoteItem updated: <strong>{successResult.quote_updated}</strong>.
+                </div>
+                {successResult.warnings.length > 0 && (
+                  <ul className="mt-2 list-disc pl-5 font-mono text-[11px] text-[var(--ink-600)]">
+                    {successResult.warnings.map((w, i) => (
+                      <li key={i} data-testid={`attribute-seed-warning-${i}`}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+                <div className="mt-2 font-mono text-[11px] text-[var(--ink-400)]">
+                  Run SpecCheck next to produce authoritative compliance rows. Seeding alone does not establish compliance.
+                </div>
+              </InlineSuccess>
+            )}
+            <div>
+              <Button
+                type="submit"
+                disabled={!enabled || mut.isPending}
+                data-testid="attribute-seed-submit"
+              >
+                {mut.isPending ? "Seeding…" : "Seed attributes"}
+              </Button>
+            </div>
+          </div>
+        </form>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+const fileInputClass =
+  "w-full rounded-[2px] border border-[var(--rule)] bg-[var(--surface-paper)] px-3 py-2 text-[13px] text-[var(--ink-900)] file:mr-3 file:rounded-[2px] file:border file:border-[var(--rule)] file:bg-[var(--surface-sunk)] file:px-3 file:py-1 file:text-[11px] file:uppercase file:tracking-[0.1em] disabled:opacity-60";
+
 
 // ============================================================================
 // Items (BOQ + Quotation) — read-only view of what the parser produced.
@@ -1144,12 +1301,14 @@ function MatchingSection({ projectId, enabled }: { projectId: string; enabled: b
 
 function DocumentTable({
   documents,
+  currentSupplierByDoc,
   busyId,
   onExtract,
   onParse,
   onDelete,
 }: {
   documents: DocumentSummary[];
+  currentSupplierByDoc: Map<string, { id: string; name: string } | null>;
   busyId: string | null;
   onExtract: (id: string) => void;
   onParse: (id: string) => void;
@@ -1172,6 +1331,8 @@ function DocumentTable({
           const busy = busyId === d.id;
           const canExtract = d.parse_status === "pending" || d.parse_status === "failed";
           const canParse = d.parse_status === "parsed" && d.type !== "datasheet";
+          const isSupplierLinkable = d.type === "quotation" || d.type === "rfq";
+          const current = currentSupplierByDoc.get(d.id) ?? null;
           return (
             <tr
               key={d.id}
@@ -1184,6 +1345,14 @@ function DocumentTable({
                 <div className="font-medium text-[var(--ink-900)] truncate" title={d.filename}>
                   {d.filename}
                 </div>
+                {isSupplierLinkable && (
+                  <SupplierLinkControl
+                    documentId={d.id}
+                    parseStatus={d.parse_status}
+                    currentSupplierId={current?.id ?? null}
+                    currentSupplierName={current?.name ?? null}
+                  />
+                )}
               </Td>
               <Td className="uppercase font-mono text-[12px] text-[var(--ink-600)]">{d.type}</Td>
               <Td>
@@ -1235,6 +1404,156 @@ function DocumentTable({
         })}
       </tbody>
     </table>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Supplier linking — reviewer-explicit UUID selection. Never auto-trusts
+// the parsed supplier_name_raw; never creates a supplier row. Lives inline
+// below the quotation document's filename.
+// ---------------------------------------------------------------------------
+
+function SupplierLinkControl({
+  documentId,
+  parseStatus,
+  currentSupplierId,
+  currentSupplierName,
+}: {
+  documentId: string;
+  parseStatus: string;
+  currentSupplierId: string | null;
+  currentSupplierName: string | null;
+}) {
+  const queryClient = useQueryClient();
+  const suppliersQuery = useQuery<Supplier[]>({
+    queryKey: ["suppliers"],
+    queryFn: ({ signal }) => listSuppliers(signal),
+  });
+  const [draftId, setDraftId] = useState<string>(currentSupplierId ?? "");
+  const [lastMsg, setLastMsg] = useState<string | null>(null);
+  const [lastError, setLastError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftId(currentSupplierId ?? "");
+  }, [currentSupplierId]);
+
+  const linkMutation = useMutation<LinkSupplierResult, Error, string>({
+    mutationFn: (supplierId) => linkDocumentSupplier(documentId, supplierId),
+    onSuccess: (res) => {
+      setLastError(null);
+      setLastMsg(
+        `Linked to ${res.supplier_name} (${res.quote_items_updated} item${
+          res.quote_items_updated === 1 ? "" : "s"
+        }).`,
+      );
+      // Refresh every surface that reads supplier_id / supplier_name.
+      void queryClient.invalidateQueries({ queryKey: ["project-quote-items"] });
+      void queryClient.invalidateQueries({ queryKey: ["project-matches"] });
+      void queryClient.invalidateQueries({ queryKey: ["project-bidlevel"] });
+      void queryClient.invalidateQueries({ queryKey: ["project-riskgraph"] });
+      void queryClient.invalidateQueries({ queryKey: ["project-scores"] });
+    },
+    onError: (err) => {
+      setLastMsg(null);
+      setLastError(
+        err instanceof ApiError ? `${err.status} · ${err.message}` : err.message,
+      );
+    },
+  });
+
+  const supplierPending = suppliersQuery.isLoading;
+  const supplierOptions = suppliersQuery.data ?? [];
+  const canParseItems = parseStatus !== "parsed";
+
+  function submit() {
+    if (!draftId) {
+      setLastMsg(null);
+      setLastError("Select a supplier before linking.");
+      return;
+    }
+    setLastMsg(null);
+    setLastError(null);
+    linkMutation.mutate(draftId);
+  }
+
+  const isUnchanged = draftId === (currentSupplierId ?? "");
+  const disabled =
+    supplierPending ||
+    linkMutation.isPending ||
+    !draftId ||
+    isUnchanged ||
+    canParseItems;
+
+  return (
+    <div
+      data-testid={`supplier-link-${documentId}`}
+      className="mt-2 flex flex-col gap-1 text-[12px]"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <label
+          htmlFor={`supplier-select-${documentId}`}
+          className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--ink-600)]"
+        >
+          Supplier
+        </label>
+        <select
+          id={`supplier-select-${documentId}`}
+          aria-label="Supplier for this quotation"
+          data-testid={`supplier-select-${documentId}`}
+          className={fieldClass + " max-w-[260px] py-1 text-[12px]"}
+          value={draftId}
+          disabled={supplierPending || linkMutation.isPending || canParseItems}
+          onChange={(e) => setDraftId(e.target.value)}
+        >
+          <option value="">
+            {supplierPending ? "Loading suppliers…" : "— Select a supplier —"}
+          </option>
+          {supplierOptions.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          onClick={submit}
+          data-testid={`supplier-link-submit-${documentId}`}
+        >
+          {linkMutation.isPending
+            ? "Linking…"
+            : currentSupplierId
+              ? "Change"
+              : "Link"}
+        </Button>
+        {currentSupplierName && (
+          <span
+            className="text-[var(--ink-600)]"
+            data-testid={`supplier-current-${documentId}`}
+          >
+            Linked:{" "}
+            <strong className="text-[var(--ink-900)]">{currentSupplierName}</strong>
+          </span>
+        )}
+      </div>
+      {canParseItems && (
+        <p className="font-mono text-[11px] text-[var(--ink-400)]">
+          Run Extract then Parse items before linking a supplier.
+        </p>
+      )}
+      {lastError && (
+        <div data-testid={`supplier-link-error-${documentId}`}>
+          <InlineError>{lastError}</InlineError>
+        </div>
+      )}
+      {lastMsg && (
+        <div data-testid={`supplier-link-success-${documentId}`}>
+          <InlineSuccess>{lastMsg}</InlineSuccess>
+        </div>
+      )}
+    </div>
   );
 }
 

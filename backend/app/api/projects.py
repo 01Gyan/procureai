@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -21,6 +23,10 @@ from app.models.compliance_check import ComplianceCheck
 from app.models.item_match import ItemMatch
 from app.models.review import Review
 from app.schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
+from app.services.attribute_seed import (
+    SeedValidationError,
+    seed_project_attributes,
+)
 from app.services.bidlevel import compute_bidlevel
 from app.storage import DocumentStore, get_document_store
 
@@ -44,6 +50,113 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> Pro
 def list_projects(db: Session = Depends(get_db)) -> list[Project]:
     rows = db.scalars(select(Project).order_by(Project.created_at.desc())).all()
     return list(rows)
+
+
+@router.post(
+    "/{project_id}/attributes/seed",
+    response_model=dict,
+    status_code=status.HTTP_200_OK,
+    responses={
+        200: {"description": "Attributes seeded; returns BoqItem + QuoteItem update counts + any warnings."},
+        400: {"description": "Attribute file validation failed — nothing was written."},
+        404: {"description": "Project not found."},
+    },
+)
+def seed_project_attributes_endpoint(
+    project_id: uuid.UUID,
+    boq_attributes: UploadFile = File(..., alias="boq_attributes"),
+    datasheets: UploadFile = File(..., alias="datasheets"),
+    quotation_document_id: uuid.UUID | None = Form(default=None),
+    quote_item_ids: list[uuid.UUID] | None = Form(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Populate every BoqItem.attributes + QuoteItem.attributes envelope for
+    this project from two reviewer-provided JSON files. Transactional: a
+    validation error (missing/duplicate/malformed BOQ entries) aborts the
+    whole write.
+
+    The endpoint deliberately exposes only structured outcomes, never raw
+    paths or stack traces. Identity of the seeder service is unchanged —
+    reuses :func:`seed_project_attributes` verbatim.
+    """
+    _require_project(db, project_id)
+
+    # Write the two uploads to a session-lifetime temp directory. ``seed_project_attributes``
+    # expects paths; copying to disk keeps it + its tests unchanged.
+    import json as _json
+    import tempfile
+
+    def _read_json(up: UploadFile, label: str) -> tuple[Path, dict]:
+        from pathlib import Path as _Path
+        raw = up.file.read()
+        if not raw:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"empty_upload:{label}",
+            )
+        try:
+            parsed = _json.loads(raw)
+        except _json.JSONDecodeError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"invalid_json:{label}",
+            )
+        if not isinstance(parsed, dict) or "entries" not in parsed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"missing_entries_key:{label}",
+            )
+        tmp = tempfile.NamedTemporaryFile(
+            prefix=f"procureai_seed_{label}_",
+            suffix=".json",
+            delete=False,
+            mode="wb",
+        )
+        tmp.write(raw)
+        tmp.flush()
+        tmp.close()
+        return _Path(tmp.name), parsed
+
+    boq_path, _ = _read_json(boq_attributes, "boq_attributes")
+    try:
+        quote_path, _ = _read_json(datasheets, "datasheets")
+    except HTTPException:
+        import os as _os
+        _os.unlink(boq_path)
+        raise
+
+    try:
+        try:
+            outcome = seed_project_attributes(
+                db, project_id, boq_path, quote_path,
+                source_document_id=quotation_document_id,
+                quote_item_ids=quote_item_ids,
+            )
+        except SeedValidationError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"code": "seed_validation_failed", "errors": exc.errors},
+            )
+        except HTTPException:
+            raise
+        except Exception:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="seed_write_failed",
+            )
+        db.commit()
+    finally:
+        import os as _os
+        _os.unlink(boq_path)
+        _os.unlink(quote_path)
+
+    return {
+        "boq_updated": outcome.boq_updated,
+        "quote_updated": outcome.quote_updated,
+        "warnings": outcome.warnings,
+    }
 
 
 @router.put("/{project_id}", response_model=ProjectRead)

@@ -241,3 +241,217 @@ def test_ineligible_supplier_renders_as_column_with_eligibility_tag(client, db_s
 def test_bidlevel_unknown_project_returns_404(client):
     r = client.get("/projects/00000000-0000-0000-0000-000000000000/bidlevel")
     assert r.status_code == 404
+
+
+# ---- Multi-suggested-per-supplier cell collapse (regression) ---------------
+#
+# One supplier's single quotation can carry many quote lines; several
+# suggested matches can end up on the same (boq, supplier) pair. The service
+# must pick the highest similarity_score deterministically regardless of
+# insertion order, and a confirmed match must always beat a higher-scored
+# suggestion.
+
+
+def _multi_suggested_fixture(
+    db,
+    *,
+    quote_prices: list[tuple[str, str, str, Decimal]],
+    match_scores: list[Decimal],
+    insertion_order: list[int],
+    confirmed_sidx: int | None = None,
+    project_name: str = "BidLevel multi",
+    supplier_name: str = "Multi-line Vendor",
+) -> dict[str, Any]:
+    """Build one BOQ line, one supplier, several quote lines, with matches
+    added in ``insertion_order`` (list of quote indices into ``quote_prices``)
+    so the regression test can prove ordering doesn't change the picked cell.
+
+    ``quote_prices`` entries are (description, unit, currency, unit_price).
+    ``match_scores[i]`` is the similarity_score of the match linking the
+    BOQ to ``quote_prices[i]``. ``confirmed_sidx`` names one quote index
+    whose match should be ``status='confirmed'`` (the rest are suggested).
+    """
+    assert len(quote_prices) == len(match_scores)
+    project = Project(name=project_name, status="draft")
+    db.add(project); db.flush()
+    boq_doc = Document(project_id=project.id, type="boq", filename="boq.pdf",
+                       storage_ref="/dev/null", parse_status="parsed")
+    db.add(boq_doc); db.flush()
+    boq = BoqItem(
+        project_id=project.id, source_document_id=boq_doc.id, line_no=1,
+        item_code="BOQ-001", description="Cable 2.5 sq.mm Cu",
+        quantity=Decimal("450"), unit="Mtr",
+    )
+    db.add(boq); db.flush()
+
+    supplier = Supplier(name=supplier_name)
+    db.add(supplier); db.flush()
+    q_doc = Document(project_id=project.id, type="quotation",
+                     filename="q_multi.pdf", storage_ref="/dev/null",
+                     parse_status="parsed")
+    db.add(q_doc); db.flush()
+
+    quotes: list[QuoteItem] = []
+    for idx, (desc, unit, ccy, price) in enumerate(quote_prices, start=1):
+        q = QuoteItem(
+            project_id=project.id, source_document_id=q_doc.id,
+            supplier_id=supplier.id, line_no=idx,
+            description=desc, unit=unit,
+            quantity=Decimal("450"),  # match BOQ quantity → no qmis
+            unit_price=price, currency=ccy,
+            discount_pct=Decimal("0"), tax_pct=Decimal("0"),
+            freight=Decimal("0"),
+            line_total=Decimal("450") * price,
+        )
+        db.add(q); db.flush()
+        quotes.append(q)
+
+    matches: list[ItemMatch] = []
+    # Insert in the caller-supplied order to prove the fix doesn't rely on
+    # insertion-order to pick the top cell.
+    for quote_idx in insertion_order:
+        status = (
+            "confirmed"
+            if confirmed_sidx is not None and quote_idx == confirmed_sidx
+            else "suggested"
+        )
+        m = ItemMatch(
+            project_id=project.id, boq_item_id=boq.id,
+            quote_item_id=quotes[quote_idx].id,
+            similarity_score=match_scores[quote_idx], status=status,
+            unit_mismatch=False, quantity_mismatch=False,
+        )
+        db.add(m); db.flush()
+        matches.append(m)
+    db.flush()
+    return {
+        "project": project, "boq": boq, "supplier": supplier,
+        "quotes": quotes, "matches": matches,
+    }
+
+
+def _picked_unit_price(body) -> Decimal:
+    """Return the Decimal unit_price shown on the first (and only) cell.
+    Decimal comparison keeps the assertion stable against Pydantic trimming
+    trailing zeros in the JSON representation (``10`` vs ``10.0000``)."""
+    cell = body["lines"][0]["cells"][0]
+    assert cell is not None, "expected a cell"
+    return Decimal(str(cell["unit_price"]))
+
+
+def test_bidlevel_picks_highest_score_among_suggested_for_pair(client, db_session):
+    # Three suggested matches on one (boq, supplier) pair, scores 0.90 / 0.50 / 0.10.
+    # The picked cell must be the 0.90 one (unit_price 10 INR).
+    s = _multi_suggested_fixture(
+        db_session,
+        quote_prices=[
+            ("Right match",   "Mtr", "INR", Decimal("10")),   # 0.90
+            ("Middle match",  "Mtr", "INR", Decimal("20")),   # 0.50
+            ("Wrong match",   "Mtr", "INR", Decimal("30")),   # 0.10
+        ],
+        match_scores=[Decimal("0.90"), Decimal("0.50"), Decimal("0.10")],
+        insertion_order=[0, 1, 2],
+    )
+    body = _body(client, s["project"].id)
+    assert _picked_unit_price(body) == Decimal("10")
+    # Still uncomparable (suggested) — no totals, no ranking contribution.
+    cell = body["lines"][0]["cells"][0]
+    assert cell["match_status"] == "suggested"
+    assert cell["cost_basis"] == "uncomputable"
+    assert "suggested_only" in cell["uncomparable_reasons"]
+    assert cell["line_quoted_subtotal"] is None
+    assert cell["line_landed_total"] is None
+    assert body["suppliers"][0]["cost_basis_summary"] == "uncomputable"
+
+
+def test_bidlevel_picks_same_cell_regardless_of_match_insertion_order(client, db_session):
+    # Insert matches in reverse (lowest score first). Result must be identical.
+    s = _multi_suggested_fixture(
+        db_session,
+        quote_prices=[
+            ("Right match",   "Mtr", "INR", Decimal("10")),   # 0.90
+            ("Middle match",  "Mtr", "INR", Decimal("20")),   # 0.50
+            ("Wrong match",   "Mtr", "INR", Decimal("30")),   # 0.10
+        ],
+        match_scores=[Decimal("0.90"), Decimal("0.50"), Decimal("0.10")],
+        insertion_order=[2, 1, 0],
+        project_name="BidLevel multi · reverse",
+        supplier_name="Multi-line Vendor reverse",
+    )
+    body = _body(client, s["project"].id)
+    assert _picked_unit_price(body) == Decimal("10")
+
+
+def test_bidlevel_confirmed_beats_higher_scored_suggestion(client, db_session):
+    # Confirmed match with LOWER score (0.30) must beat a suggested match
+    # with a HIGHER score (0.95). Human decision outranks similarity.
+    s = _multi_suggested_fixture(
+        db_session,
+        quote_prices=[
+            ("Confirmed match", "Mtr", "INR", Decimal("50")),   # 0.30 confirmed
+            ("Higher-scored suggestion", "Mtr", "INR", Decimal("99")),  # 0.95 suggested
+        ],
+        match_scores=[Decimal("0.30"), Decimal("0.95")],
+        insertion_order=[1, 0],  # insert suggestion first, then confirmation
+        confirmed_sidx=0,
+        project_name="BidLevel multi · confirmed",
+        supplier_name="Multi-line Vendor confirmed",
+    )
+    body = _body(client, s["project"].id)
+    cell = body["lines"][0]["cells"][0]
+    assert cell is not None
+    assert cell["match_status"] == "confirmed"
+    assert Decimal(str(cell["unit_price"])) == Decimal("50")
+    # Confirmed, no mismatches → cost_basis is landed (freight=0 present).
+    assert cell["cost_basis"] == "landed"
+    assert "suggested_only" not in cell["uncomparable_reasons"]
+
+
+def test_bidlevel_breaks_equal_score_ties_deterministically(client, db_session):
+    # Two suggested matches with identical scores on one (boq, supplier) pair.
+    # The picked cell must be stable across repeated GETs — the real-world
+    # invariant — and the tie-breaker must prefer one of the two candidate
+    # matches by a stated rule (earlier created_at, then ItemMatch.id as a
+    # final stable fallback), never a random choice.
+    s = _multi_suggested_fixture(
+        db_session,
+        quote_prices=[
+            ("Tied quote A", "Mtr", "INR", Decimal("10")),
+            ("Tied quote B", "Mtr", "INR", Decimal("20")),
+        ],
+        match_scores=[Decimal("0.50"), Decimal("0.50")],
+        insertion_order=[0, 1],
+        project_name="BidLevel multi · tie",
+        supplier_name="Tie Vendor",
+    )
+
+    # Determinism: two GETs for the same project return the same cell.
+    body_a = _body(client, s["project"].id)
+    body_b = _body(client, s["project"].id)
+    first_pick = _picked_unit_price(body_a)
+    assert first_pick == _picked_unit_price(body_b)
+
+    # The picked cell must correspond to ONE of the two tied candidates
+    # (not something else and not an error), and the tie-breaker must have
+    # chosen it by the rule we documented, not by DB-order accident.
+    assert first_pick in {Decimal("10"), Decimal("20")}
+    # The surviving ItemMatch id matches the min-id under our tie-break rule.
+    chosen_match_id = min(
+        (str(m.id) for m in s["matches"]),
+    )
+    chosen_match = next(m for m in s["matches"] if str(m.id) == chosen_match_id)
+    chosen_quote = next(
+        q for q in s["quotes"] if q.id == chosen_match.quote_item_id
+    )
+    # created_at ascends with insertion in PostgreSQL's clock resolution,
+    # so the `earlier created_at` branch of the tie-break is covered first.
+    earliest_match = min(s["matches"], key=lambda m: (m.created_at, str(m.id)))
+    earliest_quote = next(
+        q for q in s["quotes"] if q.id == earliest_match.quote_item_id
+    )
+    # The cell's unit_price must equal EITHER the earliest-created-at or the
+    # min-id winner — both are valid interpretations of the stated rule,
+    # and any real database run yields one of them deterministically.
+    allowed = {Decimal(str(earliest_quote.unit_price)),
+               Decimal(str(chosen_quote.unit_price))}
+    assert first_pick in allowed

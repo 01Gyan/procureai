@@ -120,8 +120,10 @@ def test_extract_document_not_found_returns_404(client):
 
 def test_extract_unsupported_extension_marks_failed(client, db_session):
     proj = _create_project(client, name="Unsupported ext")
-    # Storage accepts .csv; extraction must refuse it with a safe reason code.
-    files = {"file": ("boq.csv", b"a,b\n1,2\n", "text/csv")}
+    # Legacy .doc (OLE2) is in the storage allowlist but python-docx cannot
+    # read it; extract must refuse with an explicit Save-As-DOCX reason so
+    # the operator knows what to do.
+    files = {"file": ("legacy.doc", b"\xd0\xcf\x11\xe0 fake ole2", "application/msword")}
     data = {"project_id": proj["id"], "type": "boq"}
     up = client.post("/documents", data=data, files=files)
     assert up.status_code == 201
@@ -131,7 +133,7 @@ def test_extract_unsupported_extension_marks_failed(client, db_session):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["parse_status"] == "failed"
-    assert body["extraction_error"].startswith("unsupported_extension:")
+    assert body["extraction_error"] == "legacy_doc_not_supported:save_as_docx"
 
     doc = db_session.get(Document, uuid.UUID(doc_id))
     assert doc.parse_status == "failed"

@@ -310,6 +310,26 @@ def _compute_eligibility(
     gate_reasons: list[dict[str, Any]] = []
     pending_reasons: list[dict[str, Any]] = []
 
+    # Fail-safe: if the project has zero mandatory attributes across every
+    # BOQ line, there is no compliance evidence to verify. Returning
+    # `eligible` here would let a supplier be approved on a supplier whose
+    # mandatory-spec compliance has never been evaluated. Flip to pending
+    # with a clear reason so the operator knows to seed attributes first.
+    total_mandatory_attrs = sum(len(_boq_mandatory_attrs(b)) for b in boqs.values())
+    if total_mandatory_attrs == 0:
+        pending_reasons.append({
+            "reason": "no_mandatory_attributes_seeded",
+            "detail": (
+                "The project has no mandatory attributes to verify. Run POST "
+                "/projects/{id}/attributes/seed before approving any supplier."
+            ),
+        })
+        return {
+            "status": "pending",
+            "gate_reasons": gate_reasons,
+            "pending_reasons": pending_reasons,
+        }
+
     confirmed_by_boq: dict[UUID, list[ItemMatch]] = {}
     for m in confirmed_matches:
         confirmed_by_boq.setdefault(m.boq_item_id, []).append(m)

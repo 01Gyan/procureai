@@ -1,0 +1,62 @@
+# Root .dockerignore — applies to every build with `context: .`
+# (both backend/Dockerfile and frontend/Dockerfile use the project root as
+# context, so the per-folder .dockerignore files do not take effect).
+#
+# Goals:
+#  - never ship the host's node_modules or Python .venv into a build
+#  - keep .env out of the build context
+#  - skip caches, build outputs, IDE / OS noise, and the handover bundle
+
+# ---------- Version control + editor / IDE ----------
+.git
+.gitattributes
+.gitignore
+.vscode
+.idea
+
+# ---------- Dependencies (always built fresh inside the image) ----------
+**/node_modules
+**/.venv
+venv
+env
+ENV
+
+# ---------- Python caches + test caches ----------
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
+**/*.egg-info
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.tox
+.coverage
+.coverage.*
+coverage.xml
+htmlcov
+
+# ---------- Build outputs + local runtime state ----------
+backend/storage
+frontend/dist
+frontend/.vite
+
+# ---------- Environment files (never enter the build context) ----------
+.env
+.env.*
+!.env.example
+
+# ---------- Handover bundle (never belongs in an image) ----------
+PROJECT_HANDOVER_DOCUMENTATION
+PROJECT_HANDOVER_DOCUMENTATION.zip
+
+# ---------- Logs + OS / editor temp ----------
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

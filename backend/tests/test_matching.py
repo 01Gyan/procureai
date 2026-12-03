@@ -651,3 +651,246 @@ def test_acknowledged_unit_mismatch_still_blocks_cost_comparison_downstream(
     assert detail["reason"] == "unit_or_quantity_mismatch"
     assert detail["item_match_id"] == str(match.id)
     assert currency is None
+
+
+# ---- Stale-suggestion pruning (opt-in) --------------------------------------
+
+
+def test_prune_stale_removes_suggested_outside_current_top_k(client, db_session):
+    """top_k=5 populates 5 suggestions; a second run with top_k=1 + prune
+    deletes the four suggestions no longer in top-k on each BOQ."""
+    proj = _prepare_full_project(client, "Prune stale", ["quotation_volteq.pdf"])
+    first = client.post(
+        f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5},
+    )
+    assert first.status_code == 200, first.text
+    before = db_session.scalars(
+        select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"]))
+    ).all()
+    assert len(before) > 0
+
+    second = client.post(
+        f"/projects/{proj['id']}/matches/suggest",
+        json={"top_k": 1, "prune_stale_suggested": True},
+    )
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert body["suggestions_pruned"] > 0
+
+    # Each BOQ with a description keeps exactly one suggested row after the prune.
+    db_session.expire_all()
+    scored_boqs = db_session.scalars(
+        select(BoqItem)
+        .where(BoqItem.project_id == uuid.UUID(proj["id"]))
+        .where(BoqItem.description.is_not(None))
+    ).all()
+    for b in scored_boqs:
+        rows = db_session.scalars(
+            select(ItemMatch).where(ItemMatch.boq_item_id == b.id)
+        ).all()
+        # All remaining are 'suggested' (nothing was confirmed/rejected in this test).
+        assert all(r.status == "suggested" for r in rows)
+        assert len(rows) == 1, f"BOQ {b.item_code} kept {len(rows)} rows, expected 1"
+
+
+def test_prune_default_off_leaves_old_suggestions_in_place(client, db_session):
+    proj = _prepare_full_project(client, "Prune default off", ["quotation_volteq.pdf"])
+    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    db_session.expire_all()
+    before = db_session.scalars(
+        select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"]))
+    ).all()
+    before_count = len(before)
+    assert before_count > 0
+
+    second = client.post(
+        f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1},
+    )
+    assert second.status_code == 200
+    assert second.json()["suggestions_pruned"] == 0
+
+    db_session.expire_all()
+    after = db_session.scalars(
+        select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"]))
+    ).all()
+    # Flag omitted → prune must not have deleted anything.
+    assert len(after) == before_count
+
+
+def test_prune_preserves_confirmed_outside_top_k(client, db_session):
+    """A row confirmed under top_k=5 must survive a prune under top_k=1
+    even when it is no longer in the fresh top-k."""
+    proj = _prepare_full_project(client, "Prune keeps confirmed", ["quotation_volteq.pdf"])
+    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    db_session.expire_all()
+
+    # Pick a non-top-1 row (lowest-scored suggested) for some BOQ and confirm it.
+    boq = db_session.scalar(
+        select(BoqItem)
+        .where(BoqItem.project_id == uuid.UUID(proj["id"]))
+        .where(BoqItem.item_code == "BOQ-001")
+    )
+    assert boq is not None
+    rows = db_session.scalars(
+        select(ItemMatch)
+        .where(ItemMatch.boq_item_id == boq.id)
+        .where(ItemMatch.unit_mismatch.is_(False))
+        .order_by(ItemMatch.similarity_score.asc())
+    ).all()
+    assert len(rows) >= 2, "need a non-top-1 row to confirm"
+    target = rows[0]  # lowest score, unlikely to remain in top-1
+    confirm = client.post(
+        f"/matches/{target.id}/confirm", json={"reviewer": "Bob"},
+    )
+    assert confirm.status_code == 200, confirm.text
+
+    # Now prune with top_k=1. The confirmed row must survive even though
+    # it is almost certainly no longer in the fresh top-k set.
+    resp = client.post(
+        f"/projects/{proj['id']}/matches/suggest",
+        json={"top_k": 1, "prune_stale_suggested": True},
+    )
+    assert resp.status_code == 200, resp.text
+
+    db_session.expire_all()
+    reread = db_session.get(ItemMatch, target.id)
+    assert reread is not None, "confirmed row was deleted by prune"
+    assert reread.status == "confirmed"
+    assert reread.confirmed_by == "Bob"
+
+
+def test_prune_preserves_rejected_outside_top_k(client, db_session):
+    proj = _prepare_full_project(client, "Prune keeps rejected", ["quotation_volteq.pdf"])
+    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    db_session.expire_all()
+
+    boq = db_session.scalar(
+        select(BoqItem)
+        .where(BoqItem.project_id == uuid.UUID(proj["id"]))
+        .where(BoqItem.item_code == "BOQ-001")
+    )
+    rows = db_session.scalars(
+        select(ItemMatch)
+        .where(ItemMatch.boq_item_id == boq.id)
+        .order_by(ItemMatch.similarity_score.asc())
+    ).all()
+    assert len(rows) >= 2
+    target = rows[0]
+    rej = client.post(f"/matches/{target.id}/reject", json={"reviewer": "Carol"})
+    assert rej.status_code == 200, rej.text
+
+    resp = client.post(
+        f"/projects/{proj['id']}/matches/suggest",
+        json={"top_k": 1, "prune_stale_suggested": True},
+    )
+    assert resp.status_code == 200
+
+    db_session.expire_all()
+    reread = db_session.get(ItemMatch, target.id)
+    assert reread is not None, "rejected row was deleted by prune"
+    assert reread.status == "rejected"
+    assert reread.rejected_by == "Carol"
+
+
+def test_prune_leaves_unevaluated_boq_rows_untouched(client, db_session):
+    """A BOQ with no description cannot be scored this run; its stale
+    suggestions must NOT be deleted even when prune is on."""
+    proj = _prepare_full_project(
+        client, "Prune skips unscored boq", ["quotation_volteq.pdf"],
+    )
+    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3})
+    db_session.expire_all()
+
+    # Pick one BOQ that has suggestions, then blank its description so the
+    # next run skips it.
+    boq = db_session.scalar(
+        select(BoqItem)
+        .where(BoqItem.project_id == uuid.UUID(proj["id"]))
+        .where(BoqItem.item_code == "BOQ-001")
+    )
+    assert boq is not None
+    before = db_session.scalars(
+        select(ItemMatch).where(ItemMatch.boq_item_id == boq.id)
+    ).all()
+    assert len(before) >= 1
+    before_ids = {m.id for m in before}
+
+    boq.description = None
+    boq.specification = None
+    db_session.commit()
+
+    resp = client.post(
+        f"/projects/{proj['id']}/matches/suggest",
+        json={"top_k": 1, "prune_stale_suggested": True},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert any(w.startswith("boq_items_without_description:") for w in body["warnings"])
+
+    db_session.expire_all()
+    after_ids = {
+        m.id for m in db_session.scalars(
+            select(ItemMatch).where(ItemMatch.boq_item_id == boq.id)
+        ).all()
+    }
+    # Every original suggestion for the now-unscored BOQ must still exist.
+    assert before_ids.issubset(after_ids), (
+        f"prune deleted rows for an unscored BOQ: missing={before_ids - after_ids}"
+    )
+
+
+def test_prune_on_empty_project_is_noop(client):
+    """No BOQ items → nothing scored → nothing pruned, no SQL error."""
+    proj = _create_project(client, name="Prune empty project")
+    resp = client.post(
+        f"/projects/{proj['id']}/matches/suggest",
+        json={"top_k": 1, "prune_stale_suggested": True},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["suggestions_pruned"] == 0
+    assert body["suggestions_created"] == 0
+    assert "no_boq_items_with_description" in body["warnings"]
+
+
+def test_prune_is_idempotent_on_repeat(client, db_session):
+    """Two consecutive prune-on runs with identical inputs must settle on
+    the same row set; the second run reports 0 pruned and 0 created."""
+    proj = _prepare_full_project(client, "Prune idempotent", ["quotation_volteq.pdf"])
+    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+
+    first = client.post(
+        f"/projects/{proj['id']}/matches/suggest",
+        json={"top_k": 2, "prune_stale_suggested": True},
+    )
+    assert first.status_code == 200
+    pruned_first = first.json()["suggestions_pruned"]
+    assert pruned_first > 0
+
+    db_session.expire_all()
+    rows_after_first = {
+        (m.boq_item_id, m.quote_item_id): m.similarity_score
+        for m in db_session.scalars(
+            select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"]))
+        ).all()
+    }
+
+    second = client.post(
+        f"/projects/{proj['id']}/matches/suggest",
+        json={"top_k": 2, "prune_stale_suggested": True},
+    )
+    assert second.status_code == 200
+    body = second.json()
+    assert body["suggestions_pruned"] == 0
+    assert body["suggestions_created"] == 0
+
+    db_session.expire_all()
+    rows_after_second = {
+        (m.boq_item_id, m.quote_item_id): m.similarity_score
+        for m in db_session.scalars(
+            select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"]))
+        ).all()
+    }
+    assert rows_after_first.keys() == rows_after_second.keys()
+    for k in rows_after_first:
+        assert rows_after_first[k] == rows_after_second[k]

@@ -227,8 +227,11 @@ long-running plans, multimodal understanding (scanned PDFs, images).
 - **Current implementation:** per-supplier decision (approved / rejected
   / needs_more_info), 409 on approving ineligible or pending, advisory-
   lock serialises writes, supersession keeps history in-row, reviewer
-  stored as a free-text label, `identity_verified=false` on every write,
-  `REVIEW_IDENTITY_WARNING` surfaced on every response. Frontend wired
+  stored as the signed-in session username (the client-supplied `reviewer`
+  body field is ignored), `identity_verified=True` on every authenticated
+  write (attests to a valid signed session only — see
+  `REVIEW_IDENTITY_WARNING` at `backend/app/schemas/review.py:28` for the
+  authoritative semantics; surfaced on every review response). Frontend wired
   in Slice 4.
 - **Status tiers:** implemented / automated-tested (14 Task 8 + 8 Slice 4
   tests) / **not** manually-tested / advisory-lock concurrency remains

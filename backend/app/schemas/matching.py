@@ -19,6 +19,11 @@ class SuggestMatchesInput(BaseModel):
     """Optional body for POST /projects/{id}/matches/suggest."""
 
     top_k: int = Field(default=3, ge=1, le=10)
+    # Opt-in: delete pre-existing ``suggested`` rows that have fallen out of
+    # the current top-k for BOQ items the matcher successfully scored this
+    # run. Confirmed and rejected rows are never touched; BOQ items that
+    # could not be scored (no description) keep their history.
+    prune_stale_suggested: bool = False
 
 
 class SuggestMatchesResult(BaseModel):
@@ -27,6 +32,7 @@ class SuggestMatchesResult(BaseModel):
     project_id: UUID
     suggestions_created: int
     suggestions_updated: int
+    suggestions_pruned: int = 0
     confirmed_preserved: int
     rejected_preserved: int
     warnings: list[str]

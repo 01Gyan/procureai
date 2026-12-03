@@ -41,6 +41,7 @@ class SuggestOutcome:
     confirmed_preserved: int
     rejected_preserved: int
     warnings: list[str]
+    pruned_stale: int = 0
 
 
 # --- Text + mismatch helpers -------------------------------------------------
@@ -84,12 +85,21 @@ def _clamp_score(raw: float) -> Decimal:
 
 def suggest_matches(
     db: Session, project_id: UUID, *, top_k: int = 3,
+    prune_stale_suggested: bool = False,
 ) -> SuggestOutcome:
     """Compute top-k quote matches per BOQ item for a project.
 
     Caller is responsible for committing / rolling back. This function only
-    stages inserts/updates on the session. It raises on invalid input; it
-    does not swallow DB errors.
+    stages inserts/updates/deletes on the session. It raises on invalid
+    input; it does not swallow DB errors.
+
+    ``prune_stale_suggested``: when True, after the fresh top-k is computed,
+    any pre-existing ``status='suggested'`` row for a BOQ that WAS evaluated
+    this run but whose pair has fallen out of the current top-k is deleted.
+    Confirmed and rejected rows are never touched. Rows belonging to a BOQ
+    that was NOT evaluated this run (missing/empty description, or project
+    had no evaluable quotes) are also left alone — a prune opt-in must not
+    silently discard history for a BOQ the matcher could not score.
     """
     if top_k < 1:
         raise ValueError("top_k must be at least 1")
@@ -139,6 +149,7 @@ def suggest_matches(
 
     effective_k = min(top_k, len(valid_quote))
     created = updated = confirmed_preserved = rejected_preserved = 0
+    pruned_stale = 0
 
     # Preload existing matches for this project in one query so we don't
     # issue B*k SELECTs.
@@ -149,7 +160,17 @@ def suggest_matches(
         (m.boq_item_id, m.quote_item_id): m for m in existing_rows
     }
 
+    # Track which BOQ ids were successfully evaluated this run (iterated
+    # inside the loop, so had a full top-k computed). Only these are
+    # candidates for pruning — a BOQ that was skipped for missing text
+    # must keep any older suggestions it has.
+    evaluated_boq_ids: set[UUID] = set()
+    # Pairs (boq_id, quote_id) that WERE picked by the current top-k pass.
+    # Pruning operates on evaluated BOQs' existing rows that are NOT in this set.
+    kept_keys: set[tuple[UUID, UUID]] = set()
+
     for i, boq in enumerate(valid_boq):
+        evaluated_boq_ids.add(boq.id)
         scores = sim_matrix[i]
         # argsort returns ascending; take last k and reverse for top-k descending
         top_indices: Iterable[int] = np.argsort(scores, kind="stable")[-effective_k:][::-1]
@@ -160,6 +181,7 @@ def suggest_matches(
             umis = _unit_mismatch(boq, quote)
 
             key = (boq.id, quote.id)
+            kept_keys.add(key)
             existing = existing_by_key.get(key)
 
             if existing is None:
@@ -185,10 +207,29 @@ def suggest_matches(
                 rejected_preserved += 1
             # else: unknown status, leave untouched
 
+    # Prune: remove suggested rows attached to BOQs we DID score this run
+    # but that are not in the fresh top-k set. Iterate already-loaded rows
+    # instead of issuing a composite NOT IN query so (a) it works uniformly
+    # across SQLAlchemy / PostgreSQL / SQLite, and (b) an empty kept_keys
+    # (e.g. zero quote items on a scored BOQ — impossible today but
+    # defensive) does not degenerate into an unsafe `NOT IN ()` SQL form.
+    # Confirmed and rejected rows are excluded by the status check.
+    if prune_stale_suggested:
+        for (boq_id, quote_id), m in existing_by_key.items():
+            if m.status != MatchStatus.SUGGESTED.value:
+                continue
+            if boq_id not in evaluated_boq_ids:
+                continue
+            if (boq_id, quote_id) in kept_keys:
+                continue
+            db.delete(m)
+            pruned_stale += 1
+
     return SuggestOutcome(
         created=created,
         updated=updated,
         confirmed_preserved=confirmed_preserved,
         rejected_preserved=rejected_preserved,
         warnings=warnings,
+        pruned_stale=pruned_stale,
     )

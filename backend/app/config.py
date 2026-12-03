@@ -63,6 +63,25 @@ class Settings(BaseSettings):
     # persistent disk path. The directory is created on first use.
     storage_root: str = ""
 
+    # SQLAlchemy connection-pool caps. Defaults match SQLAlchemy's implicit
+    # defaults (5 / 10 / 30 s) so today's behaviour is unchanged; operators
+    # can tune via env once Postgres `max_connections` headroom is confirmed.
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_timeout_seconds: int = 30
+
+    # MCP Streamable HTTP transport (T32 Step 3+). Defaults keep the HTTP
+    # entrypoint disabled; it must refuse to start when the token secret is
+    # empty. Stdio transport is unaffected by any value here.
+    mcp_http_enabled: bool = False
+    mcp_http_host: str = "127.0.0.1"
+    mcp_http_port: int = 8001
+    mcp_http_token_secret: str = ""
+    mcp_http_token_ttl_seconds: int = 3600
+    mcp_http_required_scopes: str = "procureai.read"
+    mcp_http_issuer_url: str = ""
+    mcp_http_resource_url: str = ""
+
     def credentials(self) -> dict[str, str]:
         """Return {username: password} for every fully-configured slot.
 

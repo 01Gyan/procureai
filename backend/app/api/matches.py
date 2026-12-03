@@ -61,8 +61,12 @@ def suggest_project_matches(
         )
 
     top_k = (payload.top_k if payload is not None else 3)
+    prune_stale = (payload.prune_stale_suggested if payload is not None else False)
     try:
-        outcome = suggest_matches(db, project_id, top_k=top_k)
+        outcome = suggest_matches(
+            db, project_id, top_k=top_k,
+            prune_stale_suggested=prune_stale,
+        )
         db.commit()
     except ValueError as exc:
         db.rollback()
@@ -80,6 +84,7 @@ def suggest_project_matches(
         project_id=project_id,
         suggestions_created=outcome.created,
         suggestions_updated=outcome.updated,
+        suggestions_pruned=outcome.pruned_stale,
         confirmed_preserved=outcome.confirmed_preserved,
         rejected_preserved=outcome.rejected_preserved,
         warnings=outcome.warnings,

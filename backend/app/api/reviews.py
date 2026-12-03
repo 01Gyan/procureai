@@ -9,9 +9,12 @@ keyed on (project_id, supplier_id) and re-computes eligibility inside the
 locked transaction before persisting. Concurrent POSTs for the same
 supplier serialise.
 
-shortcut: a reviewer's identity is unverified — ``reviewer`` is a label
-until authentication lands. Every write stores ``identity_verified=False``
-and every response surfaces the warning.
+shortcut: reviewer identity is single-factor (shared credential). The
+authenticated session's username is persisted — the request body's
+``reviewer`` label is ignored. ``identity_verified=True`` on an
+authenticated write attests only to a valid signed session; the
+authoritative semantics are in ``REVIEW_IDENTITY_WARNING`` at
+``schemas/review.py:28``, which every review response surfaces.
 """
 
 from __future__ import annotations

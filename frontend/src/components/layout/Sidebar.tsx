@@ -37,6 +37,7 @@ export const PROJECT_SECTIONS: { slug: string; label: string }[] = [
   { slug: "documents", label: "Documents" },
   { slug: "items", label: "BOQ & Quotations" },
   { slug: "matching", label: "Matching" },
+  { slug: "attribute-seed", label: "Attribute Seed" },
   { slug: "speccheck", label: "SpecCheck" },
   { slug: "anomaly", label: "Anomaly Detection" },
   { slug: "riskgraph", label: "RiskGraph" },

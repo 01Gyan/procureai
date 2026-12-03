@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from .api import admin as admin_api
 from .api import anomaly as anomaly_api
 from .api import auth as auth_api
 from .api import documents as documents_api
@@ -23,6 +24,7 @@ from .api import reviews as reviews_api
 from .api import speccheck as speccheck_api
 from .api import suppliers as suppliers_api
 from .auth import CSRF_HEADER, csrf_middleware, require_session
+from .security.admin_auth import require_platform_super_admin
 from .config import get_settings
 from .db.session import get_engine
 
@@ -57,7 +59,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", CSRF_HEADER],
 )
 
@@ -121,3 +123,11 @@ app.include_router(matches_api.router, dependencies=_PROTECTED)
 app.include_router(speccheck_api.router, dependencies=_PROTECTED)
 app.include_router(anomaly_api.router, dependencies=_PROTECTED)
 app.include_router(reviews_api.router, dependencies=_PROTECTED)
+# Platform Admin endpoints — gated by the V2-aware admin dependency,
+# NOT by the V1 require_session business gate. The admin router is
+# registered with its own `dependencies=[...]` so it stays isolated
+# from the business `_PROTECTED` list.
+app.include_router(
+    admin_api.router,
+    dependencies=[Depends(require_platform_super_admin)],
+)

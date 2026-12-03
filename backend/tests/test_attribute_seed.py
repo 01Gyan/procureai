@@ -272,3 +272,240 @@ def test_rerun_is_idempotent_and_preserves_unrelated_rows(
     assert cc_after.override_result == "non_compliant"
     assert cc_after.reviewed_by == "Reviewer-A"
     assert cc_after.updated_at == cc_updated_before
+
+
+# ---- Scoped datasheet seeding (quotation_document_id / quote_item_ids) -----
+#
+# The legacy seeder matches quote items by `(quotation_ref prefix, line_no)`.
+# When two quotation documents in one project share the same quotation_ref
+# (e.g. both carry "QT-DEMO"), that prefix match hits BOTH documents' rows.
+# These tests exercise the new scope parameters that limit the quote-side
+# write to a specific document or a specific QuoteItem id list.
+
+
+def _two_quotation_scenario(db) -> dict:
+    """One project, 3 BOQ lines, TWO quotation documents whose quote items
+    all share `quotation_ref='QT-DEMO'` and `line_no` 1..3. The intent is
+    to seed Doc B ONLY and leave Doc A rows untouched."""
+    project = Project(name="Two-quotation seed test", status="draft")
+    db.add(project); db.flush()
+    boq_doc = Document(project_id=project.id, type="boq", filename="boq.pdf",
+                       storage_ref="/dev/null", parse_status="parsed")
+    doc_a = Document(project_id=project.id, type="quotation",
+                     filename="q_a.pdf", storage_ref="/dev/null",
+                     parse_status="parsed")
+    doc_b = Document(project_id=project.id, type="quotation",
+                     filename="q_b.pdf", storage_ref="/dev/null",
+                     parse_status="parsed")
+    db.add_all([boq_doc, doc_a, doc_b]); db.flush()
+    boqs = [
+        BoqItem(project_id=project.id, source_document_id=boq_doc.id,
+                line_no=n, description=f"L{n}", quantity=Decimal("1"), unit="pcs")
+        for n in (1, 2, 3)
+    ]
+    db.add_all(boqs); db.flush()
+    supplier = Supplier(name=f"Two-quote Vendor {uuid.uuid4().hex[:6]}")
+    db.add(supplier); db.flush()
+    quotes_a = [
+        QuoteItem(project_id=project.id, source_document_id=doc_a.id,
+                  supplier_id=None, line_no=n, description=f"A L{n}",
+                  quantity=Decimal("1"), unit="pcs",
+                  unit_price=Decimal("10"), currency="INR",
+                  quotation_ref="QT-DEMO")
+        for n in (1, 2, 3)
+    ]
+    quotes_b = [
+        QuoteItem(project_id=project.id, source_document_id=doc_b.id,
+                  supplier_id=supplier.id, line_no=n, description=f"B L{n}",
+                  quantity=Decimal("1"), unit="pcs",
+                  unit_price=Decimal("20"), currency="INR",
+                  quotation_ref="QT-DEMO")
+        for n in (1, 2, 3)
+    ]
+    db.add_all(quotes_a + quotes_b); db.flush()
+    return {
+        "project": project, "boqs": boqs,
+        "doc_a": doc_a, "doc_b": doc_b,
+        "quotes_a": quotes_a, "quotes_b": quotes_b,
+    }
+
+
+def _three_line_quote_entries() -> list[dict]:
+    return [
+        {"quotation_ref": "QT-DEMO L1", "quote_line_no": 1, "attributes": {"k": "v1"}},
+        {"quotation_ref": "QT-DEMO L2", "quote_line_no": 2, "attributes": {"k": "v2"}},
+        {"quotation_ref": "QT-DEMO L3", "quote_line_no": 3, "attributes": {"k": "v3"}},
+    ]
+
+
+def _three_line_boq_entries() -> list[dict]:
+    return [
+        {"boq_line_no": 1, "attributes": {"a": "1"}, "mandatory": []},
+        {"boq_line_no": 2, "attributes": {"a": "2"}, "mandatory": []},
+        {"boq_line_no": 3, "attributes": {"a": "3"}, "mandatory": []},
+    ]
+
+
+def test_scope_by_quotation_document_only_updates_that_document(
+    db_session, tmp_path,
+):
+    s = _two_quotation_scenario(db_session)
+    boq_file = _write_boq_file(tmp_path, _three_line_boq_entries())
+    quote_file = _write_quote_file(tmp_path, _three_line_quote_entries())
+
+    outcome = seed_project_attributes(
+        db_session, s["project"].id, boq_file, quote_file,
+        source_document_id=s["doc_b"].id,
+    )
+    db_session.flush()
+    assert outcome.quote_updated == 3  # all 3 rows of doc_b
+    for q in s["quotes_a"]:
+        db_session.refresh(q)
+        assert q.attributes is None, (
+            f"doc_a quote line {q.line_no} was updated but should have been "
+            "excluded by the scope"
+        )
+    for q in s["quotes_b"]:
+        db_session.refresh(q)
+        assert q.attributes is not None
+        assert q.attributes["attributes"] == {"k": f"v{q.line_no}"}
+
+
+def test_scope_by_quote_item_ids_targets_exactly_those_rows(
+    db_session, tmp_path,
+):
+    s = _two_quotation_scenario(db_session)
+    boq_file = _write_boq_file(tmp_path, _three_line_boq_entries())
+    quote_file = _write_quote_file(tmp_path, _three_line_quote_entries())
+    targeted = [s["quotes_b"][0].id, s["quotes_b"][2].id]  # L1 and L3 only
+
+    outcome = seed_project_attributes(
+        db_session, s["project"].id, boq_file, quote_file,
+        quote_item_ids=targeted,
+    )
+    db_session.flush()
+    assert outcome.quote_updated == 2
+    for q in s["quotes_a"]:
+        db_session.refresh(q)
+        assert q.attributes is None
+    db_session.refresh(s["quotes_b"][0])
+    db_session.refresh(s["quotes_b"][1])
+    db_session.refresh(s["quotes_b"][2])
+    assert s["quotes_b"][0].attributes is not None
+    assert s["quotes_b"][1].attributes is None  # NOT in the id list
+    assert s["quotes_b"][2].attributes is not None
+
+
+def test_unscoped_seed_still_matches_every_prefix_hit_backwards_compatible(
+    db_session, tmp_path,
+):
+    s = _two_quotation_scenario(db_session)
+    boq_file = _write_boq_file(tmp_path, _three_line_boq_entries())
+    quote_file = _write_quote_file(tmp_path, _three_line_quote_entries())
+
+    outcome = seed_project_attributes(
+        db_session, s["project"].id, boq_file, quote_file,
+    )
+    db_session.flush()
+    # 6 quote items × matching entry = 6 updates (legacy prefix-match behaviour).
+    assert outcome.quote_updated == 6
+    for q in s["quotes_a"] + s["quotes_b"]:
+        db_session.refresh(q)
+        assert q.attributes is not None
+
+
+def test_scope_rejects_unknown_quotation_document(db_session, tmp_path):
+    s = _two_quotation_scenario(db_session)
+    boq_file = _write_boq_file(tmp_path, _three_line_boq_entries())
+    quote_file = _write_quote_file(tmp_path, _three_line_quote_entries())
+
+    with pytest.raises(SeedValidationError) as exc_info:
+        seed_project_attributes(
+            db_session, s["project"].id, boq_file, quote_file,
+            source_document_id=uuid.uuid4(),
+        )
+    assert any("unknown_quotation_document" in e for e in exc_info.value.errors)
+    for q in s["quotes_a"] + s["quotes_b"]:
+        db_session.refresh(q)
+        assert q.attributes is None  # nothing was written
+
+
+def test_scope_rejects_document_from_a_different_project(db_session, tmp_path):
+    s = _two_quotation_scenario(db_session)
+    # Create a sibling project with its own quotation document.
+    other_project = Project(name="Sibling project", status="draft")
+    db_session.add(other_project); db_session.flush()
+    other_doc = Document(
+        project_id=other_project.id, type="quotation",
+        filename="other.pdf", storage_ref="/dev/null", parse_status="parsed",
+    )
+    db_session.add(other_doc); db_session.flush()
+
+    boq_file = _write_boq_file(tmp_path, _three_line_boq_entries())
+    quote_file = _write_quote_file(tmp_path, _three_line_quote_entries())
+
+    with pytest.raises(SeedValidationError) as exc_info:
+        seed_project_attributes(
+            db_session, s["project"].id, boq_file, quote_file,
+            source_document_id=other_doc.id,
+        )
+    assert any("document_not_in_project" in e for e in exc_info.value.errors)
+    for q in s["quotes_a"] + s["quotes_b"]:
+        db_session.refresh(q)
+        assert q.attributes is None
+
+
+def test_scope_rejects_non_quotation_document(db_session, tmp_path):
+    s = _two_quotation_scenario(db_session)
+    # Attempt to scope to a BOQ document — nonsensical for datasheet seeding.
+    boq_doc_id = db_session.scalar(
+        select(Document.id)
+        .where(Document.project_id == s["project"].id)
+        .where(Document.type == "boq")
+    )
+    boq_file = _write_boq_file(tmp_path, _three_line_boq_entries())
+    quote_file = _write_quote_file(tmp_path, _three_line_quote_entries())
+
+    with pytest.raises(SeedValidationError) as exc_info:
+        seed_project_attributes(
+            db_session, s["project"].id, boq_file, quote_file,
+            source_document_id=boq_doc_id,
+        )
+    assert any("not_a_quotation_document" in e for e in exc_info.value.errors)
+
+
+def test_scope_rejects_quote_item_id_from_a_different_project(
+    db_session, tmp_path,
+):
+    s = _two_quotation_scenario(db_session)
+    # Create a sibling project with its own QuoteItem.
+    other_project = Project(name="Sibling project 2", status="draft")
+    db_session.add(other_project); db_session.flush()
+    other_doc = Document(
+        project_id=other_project.id, type="quotation",
+        filename="other2.pdf", storage_ref="/dev/null", parse_status="parsed",
+    )
+    db_session.add(other_doc); db_session.flush()
+    other_q = QuoteItem(
+        project_id=other_project.id, source_document_id=other_doc.id,
+        line_no=1, description="x", quantity=Decimal("1"), unit="pcs",
+        unit_price=Decimal("10"), currency="INR",
+        quotation_ref="QT-DEMO",
+    )
+    db_session.add(other_q); db_session.flush()
+
+    boq_file = _write_boq_file(tmp_path, _three_line_boq_entries())
+    quote_file = _write_quote_file(tmp_path, _three_line_quote_entries())
+
+    with pytest.raises(SeedValidationError) as exc_info:
+        seed_project_attributes(
+            db_session, s["project"].id, boq_file, quote_file,
+            quote_item_ids=[other_q.id],
+        )
+    assert any(
+        "unknown_or_cross_project_quote_item_ids" in e
+        for e in exc_info.value.errors
+    )
+    # The sibling project's quote stays unwritten too.
+    db_session.refresh(other_q)
+    assert other_q.attributes is None
