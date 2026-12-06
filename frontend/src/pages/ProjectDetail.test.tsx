@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -92,9 +92,12 @@ describe("<ProjectDetail />", () => {
     expect(await screen.findByText("Electrical tender 2026")).toBeInTheDocument();
     expect(await screen.findByText("boq.pdf")).toBeInTheDocument();
     expect(screen.getByText("volteq.pdf")).toBeInTheDocument();
-    // Pill labels for both parse states present.
+    // Pill labels for both parse states present. The backend's "parsed"
+    // status is rendered as "extracted" so the label does not falsely imply
+    // that BOQ rows are ready — that is driven by the parsed-items count,
+    // not the extract step.
     expect(screen.getByText("pending")).toBeInTheDocument();
-    expect(screen.getByText("parsed")).toBeInTheDocument();
+    expect(screen.getByText("extracted")).toBeInTheDocument();
   });
 
   it("shows the empty-state when the project has no documents", async () => {
@@ -158,6 +161,47 @@ describe("<ProjectDetail />", () => {
     // Only the two GETs should have been issued — no POST /documents.
     const calls = spy.mock.calls.map((c) => c[0]);
     expect(calls.some((u) => String(u).endsWith("/documents") && !String(u).includes("/projects/"))).toBe(false);
+  });
+
+  it("exposes only the four primary workspace sections, not the technical steps", async () => {
+    installFetch((url) => {
+      if (url.endsWith("/projects")) return jsonResponse(200, [BASE_PROJECT]);
+      if (url.endsWith(`/projects/${PROJECT_ID}/documents`)) return jsonResponse(200, SAMPLE_DOCS);
+      return jsonResponse(404, {});
+    });
+    mountAt(`/projects/${PROJECT_ID}`);
+    const nav = await screen.findByTestId("project-section-nav");
+    for (const label of ["Overview", "Requirements & documents", "Suppliers & quotations", "Evaluation & decision"]) {
+      expect(within(nav).getByRole("link", { name: label })).toBeInTheDocument();
+    }
+    // Technical steps are consolidated, not separate nav entries.
+    for (const gone of ["Matching", "Attribute seed", "Decision trace", "Price anomalies", "AI insights"]) {
+      expect(within(nav).queryByRole("link", { name: gone })).toBeNull();
+    }
+  });
+
+  it("computes progress and pending actions from real data without inventing results", async () => {
+    installFetch((url) => {
+      if (url.endsWith("/projects")) return jsonResponse(200, [BASE_PROJECT]);
+      if (url.endsWith(`/projects/${PROJECT_ID}/documents`)) return jsonResponse(200, SAMPLE_DOCS);
+      if (url.endsWith(`/projects/${PROJECT_ID}/boq-items`))
+        return jsonResponse(200, [{ id: "b1", project_id: PROJECT_ID, source_document_id: SAMPLE_DOCS[0].id, line_no: 1, item_code: "C1", description: "Cable", specification: null, quantity: "1", unit: "m", source_ref: null, warnings: null, created_at: "", updated_at: "" }]);
+      if (url.endsWith(`/projects/${PROJECT_ID}/quote-items`))
+        return jsonResponse(200, []); // parsed BOQ but no quotes yet
+      if (url.endsWith(`/projects/${PROJECT_ID}/matches`)) return jsonResponse(200, { project_id: PROJECT_ID, matches: [], disclaimer: "" });
+      if (url.endsWith(`/projects/${PROJECT_ID}/compliance-checks`)) return jsonResponse(200, { project_id: PROJECT_ID, checks: [], disclaimer: "" });
+      if (url.endsWith(`/projects/${PROJECT_ID}/anomaly-flags`)) return jsonResponse(200, { project_id: PROJECT_ID, flags: [], disclaimer: "" });
+      if (url.endsWith(`/projects/${PROJECT_ID}/evaluation-status`)) return jsonResponse(200, { speccheck: null, price_anomaly: null });
+      if (url.endsWith(`/projects/${PROJECT_ID}/reviews`)) return jsonResponse(200, { project_id: PROJECT_ID, reviews: [], identity_warning: "" });
+      return jsonResponse(404, {});
+    });
+    mountAt(`/projects/${PROJECT_ID}`);
+    const stages = await screen.findByTestId("project-stages");
+    // Documents + Requirements parsed are done; Quotations parsed is the next step.
+    expect(within(stages).getByText("Documents")).toBeInTheDocument();
+    expect(await screen.findByText(/Parse the supplier quotations\./)).toBeInTheDocument();
+    // No fabricated compliance/price results: evaluation summary reads "Not run yet".
+    expect(screen.getAllByText("Not run yet").length).toBeGreaterThan(0);
   });
 
   it("uploads a file and invalidates the document list", async () => {

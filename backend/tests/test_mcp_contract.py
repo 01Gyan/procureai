@@ -64,8 +64,12 @@ def _build_scenario(
     quote_voltage: str = "415V",
     unit_prices: list[Decimal] | None = None,
     include_compliance_rows: bool = True,
+    org_id=None,
+    supplier_org_id=None,
 ) -> dict[str, Any]:
-    project = Project(name="Slice 5 MCP", status="draft")
+    if supplier_org_id is None:
+        supplier_org_id = org_id
+    project = Project(name="Slice 5 MCP", status="draft", organization_id=org_id)
     db.add(project)
     db.flush()
 
@@ -99,7 +103,7 @@ def _build_scenario(
     matches: list[ItemMatch] = []
     checks: list[ComplianceCheck] = []
     for i in range(num_suppliers):
-        s = Supplier(name=f"S5 Supplier {i}")
+        s = Supplier(name=f"S5 Supplier {i}", organization_id=supplier_org_id)
         db.add(s)
         db.flush()
         suppliers.append(s)
@@ -207,12 +211,19 @@ _SLICE5_TOOL_NAMES = {
     "compliance.checks.list",
     "bidlevel.get",
     "anomaly.flags.list",
+    # T20–T29 specialists (tenant-gated per call, see test_mcp_tenant_binding.py)
+    "leadtime.predict",
+    "schedule.risk.assess",
+    "speccheck.semantic.evaluate",
+    "matching.rerank",
+    "alternatives.find",
+    "supplier.prequalify",
 }
 
 
 def test_build_server_registers_all_tools_on_each_independent_instance():
     # Dual-transport contract: two separately constructed MCPServer instances
-    # must each carry the full 5-tool set with identical names + descriptions.
+    # must each carry the full 11-tool set with identical names + descriptions.
     # If @server.tool decorators ever come back, one of these builds will be
     # missing tools and this test will fail.
     srv_a = build_server()
@@ -227,9 +238,9 @@ def test_build_server_registers_all_tools_on_each_independent_instance():
     assert tools_a == tools_b  # same names + same descriptions on both
 
 
-def test_call_tool_project_not_found_returns_failed_envelope():
-    # Uses the real SessionLocal (no project with this UUID exists) — just
-    # exercises the MCP wire path end-to-end through CallToolResult.
+def test_call_tool_without_token_unauthorized_returns_failed_envelope():
+    # Exercises the MCP wire path end-to-end through CallToolResult.
+    # Project-not-found under a valid token: test_mcp_tenant_binding.py.
     pid = str(uuid4())
     result = asyncio.run(server.call_tool(
         "riskgraph.get", {"project_id": pid},
@@ -238,7 +249,8 @@ def test_call_tool_project_not_found_returns_failed_envelope():
     assert isinstance(structured, dict)
     assert result.is_error is False  # transport-level ok; application-level fail
     assert structured["status"] == "failed"
-    assert structured["error"]["code"] == "project_not_found"
+    # No MCP token → the tenant gate denies before any project lookup.
+    assert structured["error"]["code"] == "unauthorized"
     assert structured["specialist"] == "riskgraph"
     assert structured["envelope_version"] == "1.0"
     assert structured["model_info"]["local"] is True
@@ -246,7 +258,7 @@ def test_call_tool_project_not_found_returns_failed_envelope():
     assert isinstance(structured["model_info"]["latency_ms"], int)
 
 
-def test_call_tool_scores_project_not_found_returns_failed_envelope():
+def test_call_tool_scores_without_token_unauthorized_returns_failed_envelope():
     # Parity with the riskgraph call_tool test above — exercises the MCP wire
     # path end-to-end for decisions.scores.
     pid = str(uuid4())
@@ -256,12 +268,13 @@ def test_call_tool_scores_project_not_found_returns_failed_envelope():
     structured = result.structured_content
     assert result.is_error is False
     assert structured["status"] == "failed"
-    assert structured["error"]["code"] == "project_not_found"
+    # No MCP token → the tenant gate denies before any project lookup.
+    assert structured["error"]["code"] == "unauthorized"
     assert structured["specialist"] == "decisions.scores"
     assert structured["envelope_version"] == "1.0"
 
 
-def test_call_tool_compliance_project_not_found_returns_failed_envelope():
+def test_call_tool_compliance_without_token_unauthorized_returns_failed_envelope():
     # Parity with the riskgraph call_tool test above — exercises the MCP wire
     # path end-to-end for compliance.checks.list.
     pid = str(uuid4())
@@ -271,7 +284,8 @@ def test_call_tool_compliance_project_not_found_returns_failed_envelope():
     structured = result.structured_content
     assert result.is_error is False
     assert structured["status"] == "failed"
-    assert structured["error"]["code"] == "project_not_found"
+    # No MCP token → the tenant gate denies before any project lookup.
+    assert structured["error"]["code"] == "unauthorized"
     assert structured["specialist"] == "compliance.checks"
     assert structured["envelope_version"] == "1.0"
 
@@ -322,11 +336,11 @@ def test_compliance_impl_rejects_invalid_uuid():
 # ---- 2. REST↔MCP parity on the same seeded project --------------------------
 
 
-def test_riskgraph_mcp_payload_matches_rest_body(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=2)
+def test_riskgraph_mcp_payload_matches_rest_body(v2_buyer_client, db_session):
+    s = _build_scenario(db_session, num_suppliers=2, org_id=v2_buyer_client.buyer_org_id)
     pid = s["project"].id
 
-    rest = client.get(f"/projects/{pid}/riskgraph").json()
+    rest = v2_buyer_client.get(f"/projects/{pid}/riskgraph").json()
     env = riskgraph_impl(db_session, str(pid))
 
     assert env["status"] == "ok"
@@ -334,11 +348,11 @@ def test_riskgraph_mcp_payload_matches_rest_body(client, db_session):
     assert env["payload"] == rest
 
 
-def test_scores_mcp_payload_matches_rest_body(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=2)
+def test_scores_mcp_payload_matches_rest_body(v2_buyer_client, db_session):
+    s = _build_scenario(db_session, num_suppliers=2, org_id=v2_buyer_client.buyer_org_id)
     pid = s["project"].id
 
-    rest = client.get(f"/projects/{pid}/decisions/scores").json()
+    rest = v2_buyer_client.get(f"/projects/{pid}/decisions/scores").json()
     env = scores_impl(db_session, str(pid))
 
     assert env["status"] == "ok"
@@ -346,11 +360,11 @@ def test_scores_mcp_payload_matches_rest_body(client, db_session):
     assert env["payload"] == rest
 
 
-def test_compliance_mcp_payload_matches_rest_body(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=2)
+def test_compliance_mcp_payload_matches_rest_body(v2_buyer_client, db_session):
+    s = _build_scenario(db_session, num_suppliers=2, org_id=v2_buyer_client.buyer_org_id)
     pid = s["project"].id
 
-    rest = client.get(f"/projects/{pid}/compliance-checks").json()
+    rest = v2_buyer_client.get(f"/projects/{pid}/compliance-checks").json()
     env = compliance_checks_impl(db_session, str(pid))
 
     assert env["status"] == "ok"
@@ -462,7 +476,7 @@ def test_bidlevel_impl_rejects_invalid_uuid():
     assert env["envelope_version"] == "1.0"
 
 
-def test_call_tool_bidlevel_project_not_found_returns_failed_envelope():
+def test_call_tool_bidlevel_without_token_unauthorized_returns_failed_envelope():
     pid = str(uuid4())
     result = asyncio.run(server.call_tool(
         "bidlevel.get", {"project_id": pid},
@@ -471,18 +485,19 @@ def test_call_tool_bidlevel_project_not_found_returns_failed_envelope():
     assert isinstance(structured, dict)
     assert result.is_error is False  # transport ok; application-level failed
     assert structured["status"] == "failed"
-    assert structured["error"]["code"] == "project_not_found"
+    # No MCP token → the tenant gate denies before any project lookup.
+    assert structured["error"]["code"] == "unauthorized"
     assert structured["specialist"] == "bidlevel"
     assert structured["model_info"]["local"] is True
     assert structured["model_info"]["approx_cost_usd"] == "0.00"
     assert isinstance(structured["model_info"]["latency_ms"], int)
 
 
-def test_bidlevel_mcp_payload_matches_rest_body(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=2)
+def test_bidlevel_mcp_payload_matches_rest_body(v2_buyer_client, db_session):
+    s = _build_scenario(db_session, num_suppliers=2, org_id=v2_buyer_client.buyer_org_id)
     pid = s["project"].id
 
-    rest = client.get(f"/projects/{pid}/bidlevel").json()
+    rest = v2_buyer_client.get(f"/projects/{pid}/bidlevel").json()
     env = bidlevel_impl(db_session, str(pid))
 
     assert env["status"] == "ok"
@@ -551,28 +566,30 @@ def test_anomaly_flags_list_impl_rejects_invalid_uuid():
     assert env["specialist"] == "anomaly.flags"
 
 
-def test_call_tool_anomaly_flags_project_not_found_returns_failed_envelope():
+def test_call_tool_anomaly_flags_without_token_unauthorized_returns_failed_envelope():
     pid = str(uuid4())
     result = asyncio.run(server.call_tool(
         "anomaly.flags.list", {"project_id": pid},
     ))
     structured = result.structured_content
     assert structured["status"] == "failed"
-    assert structured["error"]["code"] == "project_not_found"
+    # No MCP token → the tenant gate denies before any project lookup.
+    assert structured["error"]["code"] == "unauthorized"
     assert structured["specialist"] == "anomaly.flags"
 
 
 def test_anomaly_flags_mcp_preserves_existing_reviewer_decisions(
-    db_session, client,
+    db_session, client, v2_buyer_client,
 ):
     """A reviewer-closed flag must come back through MCP with status set."""
     s = _build_scenario(
         db_session, num_suppliers=3,
         unit_prices=[Decimal("10"), Decimal("10"), Decimal("1000")],
+        org_id=v2_buyer_client.buyer_org_id,
     )
     pid = s["project"].id
     # Persist flags via the authenticated REST scan endpoint (write path).
-    client.post(f"/projects/{pid}/anomalies/scan")
+    v2_buyer_client.post(f"/projects/{pid}/anomalies/scan")
     db_session.expire_all()
     flag = db_session.scalars(
         select(AnomalyFlag).where(AnomalyFlag.project_id == pid).limit(1)
@@ -698,15 +715,16 @@ def test_bidlevel_evidence_covers_decision_bearing_cells_only(db_session):
     assert str(s["quotes"][1].id) not in emitted_quote_ids
 
 
-def test_anomaly_flags_evidence_covers_open_flags_only(db_session, client):
+def test_anomaly_flags_evidence_covers_open_flags_only(db_session, client, v2_buyer_client):
     """Open flags carry evidence with the flag's real ids; reviewer-closed
     flags do NOT appear in evidence."""
     s = _build_scenario(
         db_session, num_suppliers=3,
         unit_prices=[Decimal("10"), Decimal("10"), Decimal("1000")],
+        org_id=v2_buyer_client.buyer_org_id,
     )
     pid = s["project"].id
-    client.post(f"/projects/{pid}/anomalies/scan")
+    v2_buyer_client.post(f"/projects/{pid}/anomalies/scan")
     db_session.expire_all()
     flags = db_session.scalars(
         select(AnomalyFlag).where(AnomalyFlag.project_id == pid)
@@ -731,7 +749,7 @@ def test_anomaly_flags_evidence_covers_open_flags_only(db_session, client):
     assert str(flags[0].id) not in emitted2
 
 
-def test_anomaly_flags_escalation_tracks_open_flags(db_session, client):
+def test_anomaly_flags_escalation_tracks_open_flags(db_session, client, v2_buyer_client):
     """Populated path (in-process): human_escalation_required is True while
     any flag is open and clears to False once every flag is reviewer-closed
     (server.py:581). Warnings stay [] throughout — open flags are findings,
@@ -740,9 +758,10 @@ def test_anomaly_flags_escalation_tracks_open_flags(db_session, client):
     s = _build_scenario(
         db_session, num_suppliers=3,
         unit_prices=[Decimal("10"), Decimal("10"), Decimal("1000")],
+        org_id=v2_buyer_client.buyer_org_id,
     )
     pid = s["project"].id
-    client.post(f"/projects/{pid}/anomalies/scan")
+    v2_buyer_client.post(f"/projects/{pid}/anomalies/scan")
     db_session.expire_all()
     flags = db_session.scalars(
         select(AnomalyFlag).where(AnomalyFlag.project_id == pid)
@@ -957,7 +976,7 @@ def test_compliance_checks_list_has_no_warning_source(db_session):
     assert env_clean["warnings"] == []
 
 
-def test_anomaly_flags_list_has_no_warning_source(db_session, client):
+def test_anomaly_flags_list_has_no_warning_source(db_session, client, v2_buyer_client):
     """AnomalyFlagListResult carries no project-level warnings — open flags
     are findings (surfaced in evidence + human_escalation_required), not
     warnings. envelope.warnings is always []. Documented behaviour.
@@ -967,6 +986,7 @@ def test_anomaly_flags_list_has_no_warning_source(db_session, client):
     s = _build_scenario(
         db_session, num_suppliers=3,
         unit_prices=[Decimal("10"), Decimal("10"), Decimal("1000")],
+        org_id=v2_buyer_client.buyer_org_id,
     )
     pid = s["project"].id
     # Clean case first — before any scan.
@@ -974,7 +994,7 @@ def test_anomaly_flags_list_has_no_warning_source(db_session, client):
     assert env_clean["payload"]["flags"] == []
     assert env_clean["warnings"] == []
     # Populated case — scan persists ≥1 flag.
-    client.post(f"/projects/{pid}/anomalies/scan")
+    v2_buyer_client.post(f"/projects/{pid}/anomalies/scan")
     env = anomaly_flags_list_impl(db_session, str(pid))
     assert env["payload"]["flags"], "scan should persist at least one flag"
     assert env["warnings"] == []

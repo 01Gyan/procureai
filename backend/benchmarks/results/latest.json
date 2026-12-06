@@ -1,0 +1,104 @@
+{
+  "notice": "SYNTHETIC benchmark \u2014 constructed cases, not real-world performance.",
+  "run_at": "2026-12-05T12:30:33+00:00",
+  "python": "3.13.7",
+  "speccheck": {
+    "dataset": "speccheck_semantic@1.0",
+    "synthetic": true,
+    "provenance": "Hand-written by the ProcureAI team (2026-12-05) from typical LV electrical BOQ wording. Labels are the expected engineering verdict, written BEFORE running the classifier. Not drawn from any real supplier or project.",
+    "n": 36,
+    "accuracy": 1.0,
+    "per_class": {
+      "COMPLIANT": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 18
+      },
+      "DEVIATION": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 12
+      },
+      "MISSING": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 2
+      },
+      "UNCLEAR": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 4
+      }
+    },
+    "confusion": {
+      "COMPLIANT->COMPLIANT": 18,
+      "DEVIATION->DEVIATION": 12,
+      "MISSING->MISSING": 2,
+      "UNCLEAR->UNCLEAR": 4
+    },
+    "ece_5bin": 0.1597,
+    "escalation_rate": 0.3333,
+    "errors": []
+  },
+  "rerank": {
+    "dataset": "match_rerank@1.0",
+    "synthetic": true,
+    "provenance": "Hand-constructed candidate sets (2026-12-05). Each set has one labelled correct quote line; signals mimic what matching + SpecCheck produce. Designed to include lexical traps (high similarity, wrong spec). Not real supplier data.",
+    "n": 8,
+    "similarity_only": {
+      "top1": 0.375,
+      "mrr": 0.6875
+    },
+    "reranked": {
+      "top1": 1.0,
+      "mrr": 1.0
+    },
+    "reordered_cases": [
+      "mcb-rating-trap",
+      "cable-size-trap",
+      "unit-mismatch",
+      "reviewer-rejected-spec",
+      "unclear-vs-compliant"
+    ]
+  },
+  "leadtime": {
+    "dataset": "leadtime_lognormal_seed20261205",
+    "synthetic": true,
+    "provenance": "Generated in benchmarks/run.py: 300 supplier-category series, lognormal(\u03c3\u2208[.15,.5]) around a median of 14\u201390 days; one held-out next delivery per series. Nominal p10\u2013p90 interval coverage is 80% when the model is right.",
+    "overall": {
+      "n": 300,
+      "interval_coverage": 0.8767,
+      "mae_days": 16.64,
+      "mean_confidence": 0.609,
+      "review_rate": 0.5167
+    },
+    "by_basis": {
+      "category_history": {
+        "n": 110,
+        "interval_coverage": 0.9545,
+        "mae_days": 13.78,
+        "mean_confidence": 0.472,
+        "review_rate": 1.0
+      },
+      "supplier_category_history": {
+        "n": 190,
+        "interval_coverage": 0.8316,
+        "mae_days": 18.29,
+        "mean_confidence": 0.689,
+        "review_rate": 0.2368
+      }
+    }
+  },
+  "prequal": {
+    "dataset": "prequal_rules@1.0",
+    "synthetic": true,
+    "provenance": "Hand-written rule cases (expiry, completeness); one per rule branch.",
+    "n": 7,
+    "accuracy": 1.0
+  },
+  "elapsed_s": 0.028
+}

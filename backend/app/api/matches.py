@@ -39,10 +39,8 @@ from app.services.matching import suggest_matches
 router = APIRouter(tags=["matches"])
 
 
-@router.post(
-    "/projects/{project_id}/matches/suggest",
-    response_model=SuggestMatchesResult,
-)
+# POST /projects/{id}/matches/suggest — moved to
+# app/api/write_v2.py::suggest_project_matches_v2 (06E).
 def suggest_project_matches(
     project_id: uuid.UUID,
     payload: SuggestMatchesInput | None = None,
@@ -91,10 +89,8 @@ def suggest_project_matches(
     )
 
 
-@router.get(
-    "/projects/{project_id}/matches",
-    response_model=MatchListResult,
-)
+# GET /projects/{id}/matches — moved to
+# app/api/read_v2.py::list_project_matches_v2 (Phase 3.6e-06D).
 def list_project_matches(
     project_id: uuid.UUID, db: Session = Depends(get_db),
 ) -> MatchListResult:
@@ -116,18 +112,7 @@ def list_project_matches(
     )
 
 
-@router.post(
-    "/matches/{match_id}/confirm",
-    response_model=ItemMatchRead,
-    responses={
-        409: {
-            "description": (
-                "Match has unit_mismatch=true and the body did not include "
-                "acknowledge_unit_mismatch=true."
-            ),
-        },
-    },
-)
+# POST /matches/{id}/confirm — moved to app/api/write_v2.py::confirm_match_v2 (06E).
 def confirm_match(
     match_id: uuid.UUID,
     payload: ReviewMatchInput,
@@ -194,7 +179,7 @@ def confirm_match(
     return ItemMatchRead.model_validate(m)
 
 
-@router.post("/matches/{match_id}/reject", response_model=ItemMatchRead)
+# POST /matches/{id}/reject — moved to app/api/write_v2.py::reject_match_v2 (06E).
 def reject_match(
     match_id: uuid.UUID,
     payload: ReviewMatchInput,

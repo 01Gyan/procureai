@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Routes, Route } from "react-router";
 
@@ -15,15 +14,10 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
-/** Minimal successful handlers for the project/documents/items endpoints so
- *  ProjectDetail renders past its gates. Only the attribute-seed POST varies
- *  between tests. */
-function baseHandler(extra: (url: string, init?: RequestInit) => Response | null = () => null) {
+function baseHandler() {
   return (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
     const method = (init?.method ?? "GET").toUpperCase();
-    const override = extra(url, init);
-    if (override) return Promise.resolve(override);
     if (url.endsWith("/auth/me"))
       return Promise.resolve(jsonResponse(200, {
         username: "judge1", csrf_token: "tok", shared_credential_warning: "",
@@ -47,7 +41,8 @@ function baseHandler(extra: (url: string, init?: RequestInit) => Response | null
       return Promise.resolve(jsonResponse(200, { project_id: PROJECT_ID, flags: [], disclaimer: "" }));
     if (method === "GET" && url.endsWith("/bidlevel"))
       return Promise.resolve(jsonResponse(200, { project_id: PROJECT_ID, suppliers: [], lines: [], warnings: [], disclaimer: "" }));
-    // Any other project-scoped list GET → empty array
+    if (method === "GET" && url.endsWith("/evaluation-status"))
+      return Promise.resolve(jsonResponse(200, { speccheck: null, price_anomaly: null }));
     return Promise.resolve(jsonResponse(200, []));
   };
 }
@@ -65,139 +60,25 @@ function mount() {
   );
 }
 
-function makeFile(name: string, content: string): File {
-  return new File([content], name, { type: "application/json" });
-}
-
-describe("<ProjectDetail /> — Attribute Seed", () => {
+describe("<ProjectDetail /> — SpecCheck Preparation (JSON upload withdrawn)", () => {
   beforeEach(() => vi.restoreAllMocks());
   afterEach(() => vi.restoreAllMocks());
 
-  it("renders the attribute-seed panel with both file inputs and explanatory copy", async () => {
+  it("shows the preparation placeholder and no JSON file-upload controls", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(baseHandler());
     mount();
-    expect(await screen.findByTestId("attribute-seed-boq-file")).toBeInTheDocument();
-    expect(screen.getByTestId("attribute-seed-ds-file")).toBeInTheDocument();
-    expect(screen.getByTestId("attribute-seed-submit")).toBeInTheDocument();
-    // Copy clearly says seeding ≠ compliance.
-    expect(screen.getByText(/does NOT establish compliance/)).toBeInTheDocument();
-    // Copy mentions the pending-eligibility reason.
+
+    // Placeholder copy is rendered.
+    expect(await screen.findByTestId("attribute-seed-placeholder")).toBeInTheDocument();
+    expect(screen.getByText(/SPECCHECK PREPARATION/i)).toBeInTheDocument();
+    // Explains the honest SpecCheck state until seeded.
+    expect(screen.getByText(/no_requirements_for_boq_line/)).toBeInTheDocument();
+    // Explains the eligibility reason.
     expect(screen.getByText(/no_mandatory_attributes_seeded/)).toBeInTheDocument();
-  });
 
-  it("refuses to submit without both files and does not call the API", async () => {
-    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(baseHandler());
-    mount();
-    const user = userEvent.setup();
-    await user.click(await screen.findByTestId("attribute-seed-submit"));
-    expect(await screen.findByText(/Both files are required/i)).toBeInTheDocument();
-    expect(spy.mock.calls.some(([u, i]) =>
-      String(u).endsWith("/attributes/seed")
-      && (i as RequestInit | undefined)?.method === "POST")).toBe(false);
-  });
-
-  it("uploads both files, shows success counts + warnings, and surfaces the run-SpecCheck hint", async () => {
-    let submitted: RequestInit | undefined;
-    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(baseHandler((url, init) => {
-      if (url.endsWith(`/projects/${PROJECT_ID}/attributes/seed`)
-          && (init?.method ?? "").toUpperCase() === "POST") {
-        submitted = init;
-        return jsonResponse(200, {
-          boq_updated: 15,
-          quote_updated: 43,
-          warnings: ["file_has_unused_boq_entries:[99]"],
-        });
-      }
-      return null;
-    }));
-
-    mount();
-    const user = userEvent.setup();
-    await user.upload(
-      await screen.findByTestId("attribute-seed-boq-file") as HTMLInputElement,
-      makeFile("boq_attributes.json", '{"entries":[]}'),
-    );
-    await user.upload(
-      screen.getByTestId("attribute-seed-ds-file") as HTMLInputElement,
-      makeFile("datasheets.json", '{"entries":[]}'),
-    );
-    await user.click(screen.getByTestId("attribute-seed-submit"));
-
-    // success copy includes counts
-    expect(await screen.findByText(/BoqItem updated:/)).toBeInTheDocument();
-    expect(screen.getByText(/43/)).toBeInTheDocument();
-    // warnings rendered honestly
-    expect(screen.getByTestId("attribute-seed-warning-0")).toHaveTextContent("file_has_unused_boq_entries");
-    // explicit next-step hint
-    expect(screen.getByText(/Run SpecCheck next/i)).toBeInTheDocument();
-    // multipart POST was made
-    expect(spy.mock.calls.some(([u, i]) =>
-      String(u).endsWith("/attributes/seed")
-      && (i as RequestInit | undefined)?.method === "POST")).toBe(true);
-    // Body is FormData with both fields
-    expect(submitted?.body).toBeInstanceOf(FormData);
-    const fd = submitted!.body as FormData;
-    expect(fd.get("boq_attributes")).toBeInstanceOf(File);
-    expect(fd.get("datasheets")).toBeInstanceOf(File);
-  });
-
-  it("renders the structured validation errors from a 400 seed_validation_failed", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(baseHandler((url, init) => {
-      if (url.endsWith(`/projects/${PROJECT_ID}/attributes/seed`)
-          && (init?.method ?? "").toUpperCase() === "POST") {
-        return jsonResponse(400, {
-          detail: {
-            code: "seed_validation_failed",
-            errors: ["duplicate_boq_line_no_in_file:[1]", "missing_file_entry_for_boq_lines:[2,3]"],
-          },
-        });
-      }
-      return null;
-    }));
-
-    mount();
-    const user = userEvent.setup();
-    await user.upload(
-      await screen.findByTestId("attribute-seed-boq-file") as HTMLInputElement,
-      makeFile("boq_attributes.json", "{}"),
-    );
-    await user.upload(
-      screen.getByTestId("attribute-seed-ds-file") as HTMLInputElement,
-      makeFile("datasheets.json", "{}"),
-    );
-    await user.click(screen.getByTestId("attribute-seed-submit"));
-
-    await waitFor(() =>
-      expect(screen.getByText(/Attribute file validation failed/)).toBeInTheDocument(),
-    );
-    expect(screen.getByText(/duplicate_boq_line_no_in_file/)).toBeInTheDocument();
-    expect(screen.getByText(/missing_file_entry_for_boq_lines/)).toBeInTheDocument();
-    // No success block is shown
-    expect(screen.queryByText(/BoqItem updated:/)).toBeNull();
-  });
-
-  it("falls back to a plain status·message error on non-structured failures", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(baseHandler((url, init) => {
-      if (url.endsWith(`/projects/${PROJECT_ID}/attributes/seed`)
-          && (init?.method ?? "").toUpperCase() === "POST") {
-        return jsonResponse(500, { detail: "seed_write_failed" });
-      }
-      return null;
-    }));
-
-    mount();
-    const user = userEvent.setup();
-    await user.upload(
-      await screen.findByTestId("attribute-seed-boq-file") as HTMLInputElement,
-      makeFile("boq.json", "{}"),
-    );
-    await user.upload(
-      screen.getByTestId("attribute-seed-ds-file") as HTMLInputElement,
-      makeFile("ds.json", "{}"),
-    );
-    await user.click(screen.getByTestId("attribute-seed-submit"));
-
-    await waitFor(() => expect(screen.getByText(/500/)).toBeInTheDocument());
-    expect(screen.getByText(/seed_write_failed/)).toBeInTheDocument();
+    // No upload controls remain.
+    expect(screen.queryByTestId("attribute-seed-boq-file")).toBeNull();
+    expect(screen.queryByTestId("attribute-seed-ds-file")).toBeNull();
+    expect(screen.queryByTestId("attribute-seed-submit")).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import mimetypes
 import uuid
 
 from pathlib import Path
@@ -33,35 +34,19 @@ from app.storage import DocumentStore, get_document_store
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 
-@router.post("", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)
-def create_project(payload: ProjectCreate, db: Session = Depends(get_db)) -> Project:
-    project = Project(
-        name=payload.name,
-        description=payload.description,
-        status=(payload.status or ProjectStatus.DRAFT).value,
-    )
-    db.add(project)
-    db.commit()
-    db.refresh(project)
-    return project
+# POST /projects — moved to app/api/write_v2.py::create_project_v2 as part
+# of Phase 3.6e Step 4. The V2 replacement stamps organization_id from the
+# authenticated TenantContext; this router keeps only GET/PUT/DELETE/attributes
+# endpoints on the legacy V1 gate.
 
 
-@router.get("", response_model=list[ProjectRead])
-def list_projects(db: Session = Depends(get_db)) -> list[Project]:
-    rows = db.scalars(select(Project).order_by(Project.created_at.desc())).all()
-    return list(rows)
+# GET /projects — moved to app/api/read_v2.py::list_projects_v2 (Phase
+# 3.6e-06C). The V2 replacement filters by the authenticated tenant's
+# organization_id.
 
 
-@router.post(
-    "/{project_id}/attributes/seed",
-    response_model=dict,
-    status_code=status.HTTP_200_OK,
-    responses={
-        200: {"description": "Attributes seeded; returns BoqItem + QuoteItem update counts + any warnings."},
-        400: {"description": "Attribute file validation failed — nothing was written."},
-        404: {"description": "Project not found."},
-    },
-)
+# POST /projects/{id}/attributes/seed — moved to
+# app/api/write_v2.py::seed_project_attributes_v2 (Phase 3.6e-06E).
 def seed_project_attributes_endpoint(
     project_id: uuid.UUID,
     boq_attributes: UploadFile = File(..., alias="boq_attributes"),
@@ -159,7 +144,7 @@ def seed_project_attributes_endpoint(
     }
 
 
-@router.put("/{project_id}", response_model=ProjectRead)
+# PUT /projects/{id} — moved to app/api/write_v2.py::update_project_v2 (06E).
 def update_project(
     project_id: uuid.UUID,
     payload: ProjectUpdate,
@@ -194,15 +179,7 @@ _PROJECT_DEPENDENTS: tuple[tuple[str, type], ...] = (
 )
 
 
-@router.delete(
-    "/{project_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    responses={
-        204: {"description": "Project row deleted (no dependent data existed)."},
-        404: {"description": "Project not found."},
-        409: {"description": "Project has dependent data; archive instead or delete the data first."},
-    },
-)
+# DELETE /projects/{id} — moved to app/api/write_v2.py::delete_project_v2 (06E).
 def delete_project(
     project_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -240,24 +217,9 @@ def delete_project(
     return None
 
 
-@router.get(
-    "/{project_id}/documents",
-    response_model=list[DocumentSummary],
-)
-def list_project_documents(
-    project_id: uuid.UUID, db: Session = Depends(get_db),
-) -> list[Document]:
-    if db.get(Project, project_id) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project {project_id} not found.",
-        )
-    rows = db.scalars(
-        select(Document)
-        .where(Document.project_id == project_id)
-        .order_by(Document.created_at.desc())
-    ).all()
-    return list(rows)
+# GET /projects/{id}/documents — moved to
+# app/api/read_v2.py::list_project_documents_v2 (Phase 3.6e-06C). The V2
+# replacement verifies the project belongs to the caller's tenant.
 
 
 def _require_project(db: Session, project_id: uuid.UUID) -> None:
@@ -268,10 +230,9 @@ def _require_project(db: Session, project_id: uuid.UUID) -> None:
         )
 
 
-@router.get(
-    "/{project_id}/boq-items",
-    response_model=list[BoqItemRead],
-)
+# GET /projects/{id}/boq-items — moved to
+# app/api/read_v2.py::list_project_boq_items_v2 (Phase 3.6e-06D). V2 wrapper
+# verifies project belongs to caller's tenant and then calls this function.
 def list_project_boq_items(
     project_id: uuid.UUID, db: Session = Depends(get_db),
 ) -> list[BoqItem]:
@@ -284,10 +245,8 @@ def list_project_boq_items(
     return list(rows)
 
 
-@router.get(
-    "/{project_id}/bidlevel",
-    response_model=BidLevelResponse,
-)
+# GET /projects/{id}/bidlevel — moved to
+# app/api/read_v2.py::get_project_bidlevel_v2 (Phase 3.6e-06D).
 def get_project_bidlevel(
     project_id: uuid.UUID, db: Session = Depends(get_db),
 ) -> BidLevelResponse:
@@ -299,16 +258,8 @@ def get_project_bidlevel(
     return compute_bidlevel(db, project_id)
 
 
-@router.get(
-    "/{project_id}/documents/{document_id}/content",
-    tags=["documents"],
-    responses={
-        200: {"content": {"application/pdf": {}}, "description": "PDF bytes streamed inline."},
-        404: {"description": "Document not found in this project."},
-        410: {"description": "Stored file missing — V1 ephemeral storage reset."},
-        415: {"description": "Document is not a PDF — inline preview unsupported."},
-    },
-)
+# GET /projects/{id}/documents/{document_id}/content — moved to
+# app/api/read_v2.py::get_document_content_v2 (Phase 3.6e-06D).
 def get_document_content(
     project_id: uuid.UUID,
     document_id: uuid.UUID,
@@ -323,16 +274,32 @@ def get_document_content(
     410 ``file_missing_after_restart`` so the UI can prompt a re-upload rather
     than conflating it with a missing/wrong-project document.
     """
+    doc, path = _resolve_document_file(db, project_id, document_id, store)
+    if not (doc.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="unsupported_media_type_for_inline_preview",
+        )
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=doc.filename,
+        content_disposition_type="inline",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+def _resolve_document_file(
+    db: Session, project_id: uuid.UUID, document_id: uuid.UUID, store: DocumentStore,
+) -> tuple[Document, Path]:
+    """Locate a project's stored file on disk, with the same opaque 404 /
+    410 / path-traversal guards the content endpoint uses. Shared by the
+    inline-preview and attachment-download endpoints so neither drifts."""
     doc = db.get(Document, document_id)
     if doc is None or doc.project_id != project_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Document {document_id} not found in project {project_id}.",
-        )
-    if not (doc.filename or "").lower().endswith(".pdf"):
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail="unsupported_media_type_for_inline_preview",
         )
     root = store.root.resolve()
     try:
@@ -354,19 +321,32 @@ def get_document_content(
             status_code=status.HTTP_410_GONE,
             detail="file_missing_after_restart",
         )
+    return doc, path
+
+
+def get_document_download(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    store: DocumentStore = Depends(get_document_store),
+) -> FileResponse:
+    """Serve a project document's original bytes as a download (any file
+    type). Unlike ``/content`` (PDF-only, inline for the Evidence Viewer),
+    this handles CSV / XLSX / DOCX quotation and BOQ files too, served as an
+    attachment with the stored filename. Same 404 / 410 / traversal guards."""
+    doc, path = _resolve_document_file(db, project_id, document_id, store)
+    media_type, _enc = mimetypes.guess_type(doc.filename or "")
     return FileResponse(
         path,
-        media_type="application/pdf",
+        media_type=media_type or "application/octet-stream",
         filename=doc.filename,
-        content_disposition_type="inline",
+        content_disposition_type="attachment",
         headers={"X-Content-Type-Options": "nosniff"},
     )
 
 
-@router.get(
-    "/{project_id}/quote-items",
-    response_model=list[QuoteItemRead],
-)
+# GET /projects/{id}/quote-items — moved to
+# app/api/read_v2.py::list_project_quote_items_v2 (Phase 3.6e-06D).
 def list_project_quote_items(
     project_id: uuid.UUID, db: Session = Depends(get_db),
 ) -> list[QuoteItemRead]:

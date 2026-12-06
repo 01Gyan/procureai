@@ -52,14 +52,20 @@ def _make_token(
     return f"{_b64url(payload_bytes)}.{_b64url(sig)}"
 
 
+_SUB = "11111111-1111-4111-8111-111111111111"   # user id claim
+_ORG = "22222222-2222-4222-8222-222222222222"   # organization id claim
+
+
 def _valid_payload(**overrides: Any) -> dict[str, Any]:
     now = int(time.time())
     base = {
-        "sub": "amber",
+        "sub": _SUB,
         "iat": now - 1,
         "exp": now + 600,
         "scope": ["procureai.read"],
         "aud": _RESOURCE,
+        "org": _ORG,
+        "role": "procurement_officer",
     }
     base.update(overrides)
     return base
@@ -87,8 +93,8 @@ def test_valid_token_returns_populated_access_token(verifier):
     access = _verify(verifier, token)
     assert access is not None
     assert access.token == token
-    assert access.client_id == "amber"
-    assert access.subject == "amber"
+    assert access.client_id == _SUB
+    assert access.subject == _SUB
     assert access.scopes == ["procureai.read"]
     assert access.expires_at == payload["exp"]
     assert access.resource == _RESOURCE
@@ -186,7 +192,7 @@ def test_json_array_payload_rejected(verifier):
 # ---- 14. Missing / extra required claims -----------------------------------
 
 
-@pytest.mark.parametrize("drop_key", ["sub", "iat", "exp", "scope", "aud"])
+@pytest.mark.parametrize("drop_key", ["sub", "iat", "exp", "scope", "aud", "org", "role"])
 def test_missing_required_claim_rejected(verifier, drop_key):
     payload = _valid_payload()
     payload.pop(drop_key)
@@ -232,8 +238,15 @@ def test_trailing_slash_only_resource_difference_accepted(verifier):
 
 
 def test_non_string_sub_rejected(verifier):
-    for bad in (None, 123, True, [], ""):
+    for bad in (None, 123, True, [], "", "amber"):  # sub must be a user UUID
         assert _verify(verifier, _make_token(_valid_payload(sub=bad))) is None
+
+
+def test_invalid_identity_claims_rejected(verifier):
+    for bad in (None, 123, "", "not-a-uuid"):
+        assert _verify(verifier, _make_token(_valid_payload(org=bad))) is None
+    for bad in (None, 123, ""):
+        assert _verify(verifier, _make_token(_valid_payload(role=bad))) is None
 
 
 def test_bool_iat_rejected(verifier):

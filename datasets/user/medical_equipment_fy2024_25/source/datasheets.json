@@ -1,0 +1,13 @@
+{
+  "synthetic": false,
+  "label": "Medical Equipment Procurement FY 2024-25 — supplier datasheet attributes",
+  "notes": "One entry per (BOQ line, supplier) pair. 'attributes' holds ONLY values the supplier explicitly stated in their quotation or datasheet. Omit an attribute when the supplier did not state it — SpecCheck records it as 'unknown'. Missing evidence is NEVER filled in. The 'supplier' field is a label for buyer reference; the seeder (seed_quote_attributes_from_file) matches rows by quotation_ref prefix + quote_line_no, NOT by this field. The buyer-visible identifier is S1 — the manual-link target chosen on the project page. The quotation letterhead text 'Demo Supplier Ltd.' is only the letterhead name, not the system identifier. 'quotation_ref' must be a prefix of the QuoteItem.quotation_ref the parser stored for that row; this file assumes the parser stored 'TEST-QUO-2026-001' (what the quotation header reads). If the stored value differs, update the prefix here before uploading.",
+  "entries": [
+    {"boq_line_no": 1, "supplier": "S1", "quote_line_no": 1, "quotation_ref": "TEST-QUO-2026-001 L1",
+      "attributes": {"size": "Large"}},
+    {"boq_line_no": 2, "supplier": "S1", "quote_line_no": 2, "quotation_ref": "TEST-QUO-2026-001 L2",
+      "attributes": {"size": "Small"}},
+    {"boq_line_no": 3, "supplier": "S1", "quote_line_no": 3, "quotation_ref": "TEST-QUO-2026-001 L3",
+      "attributes": {}}
+  ]
+}

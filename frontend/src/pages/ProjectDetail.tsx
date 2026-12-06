@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useParams } from "react-router";
-import { ArrowLeft, FileText, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, FileText, RefreshCw } from "lucide-react";
 
 import PageHeader from "@/components/ui/page-header";
 import { Panel, PanelHeader, PanelBody } from "@/components/ui/panel";
@@ -11,6 +11,12 @@ import EvidenceLink from "@/components/ui/evidence-link";
 import EvidenceDialog, {
   type EvidenceViewerTarget,
 } from "@/components/ui/evidence-dialog";
+import ProjectSpecialists from "@/pages/ProjectSpecialists";
+import ProjectSuppliers from "@/pages/ProjectSuppliers";
+import ProjectSchedule from "@/pages/ProjectSchedule";
+import { Figure, FigureRow } from "@/components/ui/figure";
+import { PROJECT_SECTIONS } from "@/components/layout/Sidebar";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   Field,
@@ -30,10 +36,13 @@ import {
   BIDLEVEL_DISCLAIMER,
   confirmMatch,
   deleteDocument,
+  documentDownloadUrl,
+  getBoqValidation,
   extractDocument,
   getBidLevel,
   getRiskGraph,
   getScores,
+  getProjectEvaluationStatus,
   listAnomalyFlags,
   listBoqItems,
   listComplianceChecks,
@@ -42,6 +51,7 @@ import {
   listProjectMatches,
   listProjects,
   listQuoteItems,
+  listReviews,
   listSuppliers,
   overrideComplianceCheck,
   parseDocumentItems,
@@ -49,13 +59,13 @@ import {
   reviewAnomalyFlag,
   runAnomalyScan,
   runSpecCheck,
-  seedProjectAttributes,
-  type AttributeSeedResult,
   type LinkSupplierResult,
   type Supplier,
   suggestMatches,
   uploadDocument,
   type AnomalyFlagListResult,
+  type EvaluationStatusResult,
+  type ReviewListResponse,
   type AnomalyFlagRead,
   type AnomalyScanResult,
   type BidLevelResponse,
@@ -64,6 +74,8 @@ import {
   type ComplianceCheckRead,
   type ComplianceOverrideResponse,
   type ComplianceResult,
+  type BoqItemValidation,
+  type BoqValidation,
   type DocumentExtractResult,
   type DocumentSummary,
   type DocumentType,
@@ -79,9 +91,14 @@ import {
 } from "@/lib/api";
 import type { StatusKind } from "@/components/ui/status-pill";
 import {
+  documentParseLabel,
   documentParseStatusToKind,
+  formatAnomalyWarnings,
   formatBytes,
   formatDateTime,
+  formatParseWarnings,
+  formatSpecCheckWarnings,
+  humanize,
   projectStatusToKind,
   shortId,
 } from "@/lib/format";
@@ -143,6 +160,40 @@ export default function ProjectDetail() {
     enabled: Boolean(id) && projectKnown,
   });
 
+  // Same keys the SpecCheck / Anomaly sections use, so these are shared reads.
+  const rootChecksQuery = useQuery<ComplianceCheckListResult>({
+    queryKey: ["project-compliance-checks", id],
+    queryFn: ({ signal }) => listComplianceChecks(id, signal),
+    enabled: Boolean(id) && projectKnown,
+  });
+  const rootFlagsQuery = useQuery<AnomalyFlagListResult>({
+    queryKey: ["project-anomaly-flags", id],
+    queryFn: ({ signal }) => listAnomalyFlags(id, signal),
+    enabled: Boolean(id) && projectKnown,
+  });
+  // Persisted per-check run status. Survives refresh / re-login because it
+  // reads AgentRun rows, not transient component state. A zero-finding run
+  // still produces status="completed" so the Evaluation Summary does not
+  // keep showing "Not run yet" after a successful run.
+  const evalStatusQuery = useQuery<EvaluationStatusResult>({
+    queryKey: ["project-evaluation-status", id],
+    queryFn: ({ signal }) => getProjectEvaluationStatus(id, signal),
+    enabled: Boolean(id) && projectKnown,
+  });
+  const rootMatchesQuery = useQuery<MatchListResult>({
+    queryKey: ["project-matches", id],
+    queryFn: ({ signal }) => listProjectMatches(id, signal),
+    enabled: Boolean(id) && projectKnown,
+  });
+  // Persisted decisions. Same key the Review page uses + invalidates on save,
+  // so recording a decision there refreshes this tracker on return. Drives the
+  // Decision stage from saved review rows — not project.status, not form state.
+  const rootReviewsQuery = useQuery<ReviewListResponse>({
+    queryKey: ["project-reviews", id],
+    queryFn: ({ signal }) => listReviews(id, signal),
+    enabled: Boolean(id) && projectKnown,
+  });
+
   const rootBoqById = useMemo(() => {
     const m = new Map<string, BoqItemRead>();
     for (const b of rootBoqQuery.data ?? []) m.set(b.id, b);
@@ -176,15 +227,29 @@ export default function ProjectDetail() {
     return m;
   }, [rootQuoteQuery.data]);
 
+  // Parsed BOQ / quote items per source document. The backend's parse_status
+  // only records whether EXTRACTION succeeded; it does not reflect whether
+  // priced rows were produced. These counts come from the BoqItem /
+  // QuoteItem tables, which are the single source of truth for "items
+  // parsed from this document".
+  const parsedItemCountByDoc = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const b of rootBoqQuery.data ?? []) {
+      m.set(b.source_document_id, (m.get(b.source_document_id) ?? 0) + 1);
+    }
+    for (const q of rootQuoteQuery.data ?? []) {
+      m.set(q.source_document_id, (m.get(q.source_document_id) ?? 0) + 1);
+    }
+    return m;
+  }, [rootBoqQuery.data, rootQuoteQuery.data]);
+
   const [viewerTarget, setViewerTarget] = useState<EvidenceViewerTarget | null>(null);
   const evidenceContextValue = useMemo<EvidenceContextValue>(
     () => ({
       resolve({ rowId, side, page, label }) {
         if (!rowId) return null;
-        const documentId =
-          side === "req"
-            ? rootBoqById.get(rowId)?.source_document_id
-            : rootQuoteById.get(rowId)?.source_document_id;
+        const row = side === "req" ? rootBoqById.get(rowId) : rootQuoteById.get(rowId);
+        const documentId = row?.source_document_id;
         if (!documentId) return null;
         const doc = rootDocumentsById.get(documentId);
         if (!doc || !doc.filename.toLowerCase().endsWith(".pdf")) return null;
@@ -194,6 +259,7 @@ export default function ProjectDetail() {
           filename: doc.filename,
           page: typeof page === "number" ? page : null,
           label,
+          quote: row?.description ?? null,
         };
       },
       open(target) {
@@ -246,10 +312,24 @@ export default function ProjectDetail() {
     mutationFn: (documentId) => parseDocumentItems(documentId),
     onSuccess: (res) => {
       setActionError(null);
-      setLastActionMsg(
-        `Parsed ${res.items_count} row${res.items_count === 1 ? "" : "s"} from ${res.document_type}.`,
-      );
+      if (res.items_count === 0) {
+        // Extraction succeeded but no priced rows were produced — surface the
+        // reason to the user instead of showing a bare "0 rows" success.
+        const reasons = formatParseWarnings(res.doc_warnings);
+        setLastActionMsg(
+          reasons
+            ? `Parsed 0 rows from ${res.document_type}. ${reasons}`
+            : `Parsed 0 rows from ${res.document_type}. No BOQ rows were detected in the document.`,
+        );
+      } else {
+        const suffix = formatParseWarnings(res.doc_warnings);
+        setLastActionMsg(
+          `Parsed ${res.items_count} row${res.items_count === 1 ? "" : "s"} from ${res.document_type}.`
+          + (suffix ? ` ${suffix}` : ""),
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: ["project-documents", id] });
+      void queryClient.invalidateQueries({ queryKey: ["project-boq-items", id] });
     },
     onError: (err) =>
       setActionError(err instanceof ApiError ? `${err.status} · ${err.message}` : err.message),
@@ -343,6 +423,60 @@ export default function ProjectDetail() {
   }
 
   const documents = documentsQuery.data ?? [];
+  const quoteItems = rootQuoteQuery.data;
+  const quotingSuppliers = quoteItems
+    ? new Set(quoteItems.map((q) => q.supplier_id ?? q.supplier_name).filter(Boolean)).size
+    : undefined;
+  const checks = rootChecksQuery.data?.checks;
+  const failedChecks = checks?.filter((c) => c.effective_result === "non_compliant").length;
+  const unverifiedChecks = checks?.filter((c) => c.effective_result === "unknown").length;
+  const openFlags = rootFlagsQuery.data?.flags.filter((f) => f.status === "open").length;
+
+  // Workflow stage and next action, derived from real data only. A stage is
+  // "done" only when its evidence exists; nothing is assumed or auto-run.
+  const hasDocs = documents.length > 0;
+  const boqCount = rootBoqQuery.data?.length ?? 0;
+  const quoteCount = quoteItems?.length ?? 0;
+  const matchCount = rootMatchesQuery.data?.matches.length ?? 0;
+  // Evaluated = both required evaluation agents have a persisted COMPLETED run
+  // (SpecCheck + Price Anomaly), read from AgentRun status — NOT from how many
+  // findings they produced. A completed zero-finding run still counts; a failed
+  // or still-running agent does not. Mirrors the Evaluation Summary, which reads
+  // the same AgentRun status rather than compliance/flag row counts.
+  const evalStatus = evalStatusQuery.data;
+  const evaluated =
+    evalStatus?.speccheck?.status === "completed" &&
+    evalStatus?.price_anomaly?.status === "completed";
+  // Decision stage = the buyer has recorded a decision for any supplier in this
+  // project (approved / rejected / needs_more_info), read from persisted Review
+  // rows. "Decision recorded" is deliberately separate from "supplier approved"
+  // (project.status): a rejected / needs_more_info decision completes the stage
+  // without making the project look approved. Reviews are project-scoped, so no
+  // other project's decision can complete it.
+  const decisionRecorded = (rootReviewsQuery.data?.reviews?.length ?? 0) > 0;
+  const quotationDocs = documents.filter((d) => d.type === "quotation");
+  const unlinkedQuotations = quotationDocs.filter((d) => !currentSupplierByDoc.get(d.id)).length;
+  const STAGES: { label: string; done: boolean; action: string; hash: string }[] = [
+    { label: "Documents", done: hasDocs, action: "Upload the BOQ and the supplier quotations.", hash: "sec-requirements" },
+    { label: "Requirements parsed", done: boqCount > 0, action: "Parse the BOQ to extract its requirement lines.", hash: "sec-requirements" },
+    { label: "Quotations parsed", done: quoteCount > 0, action: "Parse the supplier quotations.", hash: "sec-requirements" },
+    { label: "Suppliers linked", done: quoteCount > 0 && unlinkedQuotations === 0, action: "Link each quotation to its supplier.", hash: "sec-suppliers" },
+    { label: "Matched", done: matchCount > 0, action: "Run matching to align quotations to the BOQ.", hash: "sec-evaluation" },
+    { label: "Evaluated", done: evaluated, action: "Run the evaluation checks (compliance and price).", hash: "sec-evaluation" },
+    { label: "Decision", done: decisionRecorded, action: "Review the findings and record the award decision.", hash: "sec-evaluation" },
+  ];
+  const doneStages = STAGES.filter((s) => s.done).length;
+  const firstOpen = STAGES.find((s) => !s.done);
+  // Loaded only once the reads the stages depend on have resolved.
+  const stageLoaded = documentsQuery.data !== undefined && rootBoqQuery.data !== undefined &&
+    rootQuoteQuery.data !== undefined && rootMatchesQuery.data !== undefined &&
+    evalStatusQuery.data !== undefined && rootReviewsQuery.data !== undefined;
+  const pending: { label: string; hash: string }[] = [
+    ...(unlinkedQuotations ? [{ label: `${unlinkedQuotations} quotation${unlinkedQuotations === 1 ? "" : "s"} not linked to a supplier`, hash: "sec-suppliers" }] : []),
+    ...(openFlags ? [{ label: `${openFlags} open price flag${openFlags === 1 ? "" : "s"}`, hash: "sec-anomalies" }] : []),
+    ...(failedChecks ? [{ label: `${failedChecks} non-compliant attribute${failedChecks === 1 ? "" : "s"}`, hash: "sec-compliance" }] : []),
+    ...(unverifiedChecks ? [{ label: `${unverifiedChecks} unverified attribute${unverifiedChecks === 1 ? "" : "s"}`, hash: "sec-compliance" }] : []),
+  ];
 
   return (
     <EvidenceContext.Provider value={evidenceContextValue}>
@@ -356,20 +490,147 @@ export default function ProjectDetail() {
         </Link>
       </div>
       <PageHeader
-        kicker={`PROJECT · ${shortId(id)}`}
         title={project!.name}
         standfirst={project!.description ?? undefined}
         meta={
           <span className="inline-flex items-center gap-3">
             <StatusPill kind={projectStatusToKind(project!.status)}>{project!.status}</StatusPill>
             <span className="font-mono text-[11px] text-[var(--ink-600)] tabular-nums">
-              CREATED {formatDateTime(project!.created_at)}
+              ID {project!.display_id ?? shortId(id)} · UPDATED {formatDateTime(project!.updated_at)}
             </span>
           </span>
         }
       />
 
-      <div id="sec-documents" className="grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <nav
+        aria-label="Project sections"
+        data-testid="project-section-nav"
+        className="sticky top-0 z-10 -mx-4 border-b border-[var(--rule)] bg-[var(--surface-paper)] px-4 md:-mx-6 md:px-6 lg:-mx-8 lg:px-8"
+      >
+        <ul className="flex gap-1 overflow-x-auto py-2">
+          {PROJECT_SECTIONS.map((sec) => {
+            const active = location.hash === `#sec-${sec.slug}`;
+            return (
+              <li key={sec.slug} className="shrink-0">
+                <Link
+                  to={{ hash: `sec-${sec.slug}` }}
+                  aria-current={active ? "location" : undefined}
+                  className={cn(
+                    "block rounded-[2px] px-2.5 py-1 text-[12px] whitespace-nowrap",
+                    active
+                      ? "bg-[var(--ink-900)] text-[var(--surface-panel)]"
+                      : "text-[var(--ink-600)] hover:bg-[var(--surface-sunk)]",
+                  )}
+                >
+                  {sec.label}
+                </Link>
+              </li>
+            );
+          })}
+          <li className="shrink-0">
+            <Link to={`/review?project=${id}`} className="block rounded-[2px] px-2.5 py-1 text-[12px] whitespace-nowrap text-[var(--ink-900)] underline decoration-[var(--accent)] underline-offset-4">
+              Review & approve
+            </Link>
+          </li>
+        </ul>
+      </nav>
+
+      <section id="sec-overview" aria-label="Overview" className="scroll-mt-14 space-y-5">
+        <FigureRow cols={5}>
+          <Figure label="Documents" value={documentsQuery.data ? documents.length : undefined}
+            caption={documentsQuery.data ? `${quotationDocs.length} quotations` : undefined} />
+          <Figure label="BOQ lines" value={rootBoqQuery.data?.length} caption="Parsed requirement rows" />
+          <Figure label="Quoting suppliers" value={quotingSuppliers} caption={quoteItems ? `${quoteItems.length} quoted lines` : undefined} />
+          <Figure label="Compliance" value={failedChecks}
+            caption={checks ? (checks.length ? `non-compliant · ${unverifiedChecks} unverified of ${checks.length}` : "Not evaluated yet") : undefined} />
+          <Figure label="Open price flags" value={openFlags} caption={rootFlagsQuery.data ? "Awaiting a reviewer" : undefined} />
+        </FigureRow>
+
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+          <Panel>
+            <PanelHeader label="PROGRESS" meta={stageLoaded ? `${doneStages} OF ${STAGES.length} DONE` : undefined} />
+            <PanelBody className="space-y-3">
+              {!stageLoaded ? (
+                <p className="text-[13px] text-[var(--ink-600)]">Reading project data…</p>
+              ) : (
+                <>
+                  <div className="h-1.5 w-full overflow-hidden rounded-[2px] bg-[var(--surface-sunk)]" role="progressbar"
+                    aria-valuenow={doneStages} aria-valuemin={0} aria-valuemax={STAGES.length}>
+                    <div className="h-full bg-[var(--flag-ok)]" style={{ width: `${Math.round((doneStages / STAGES.length) * 100)}%` }} />
+                  </div>
+                  <ol className="space-y-1.5" data-testid="project-stages">
+                    {STAGES.map((s) => {
+                      const current = !s.done && s.label === firstOpen?.label;
+                      return (
+                        <li key={s.label} className="flex items-center gap-2 text-[13px]">
+                          <span aria-hidden className={cn(
+                            "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border",
+                            s.done ? "border-[var(--flag-ok)] bg-[var(--flag-ok)] text-[var(--surface-panel)]"
+                              : current ? "border-[var(--accent)]" : "border-[var(--rule)]")}>
+                            {s.done && <Check className="h-2.5 w-2.5" />}
+                          </span>
+                          <span className={s.done ? "text-[var(--ink-900)]" : current ? "font-medium text-[var(--ink-900)]" : "text-[var(--ink-400)]"}>
+                            {s.label}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </>
+              )}
+            </PanelBody>
+          </Panel>
+
+          <Panel>
+            <PanelHeader label="NEXT ACTION" />
+            <PanelBody className="space-y-3 text-[13px]">
+              <div className="flex items-center gap-2">
+                <span className="text-[var(--ink-400)]">Status</span>
+                <StatusPill kind={projectStatusToKind(project!.status)}>{humanize(project!.status)}</StatusPill>
+              </div>
+              {stageLoaded && (
+                firstOpen ? (
+                  <>
+                    <p className="leading-relaxed text-[var(--ink-900)]">{firstOpen.action}</p>
+                    <Link to={{ hash: firstOpen.hash }} className="inline-flex items-center gap-1 text-[var(--ink-900)] underline decoration-[var(--accent)] underline-offset-4">
+                      Go to {PROJECT_SECTIONS.find((p) => `sec-${p.slug}` === firstOpen.hash)?.label ?? "section"} <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+                    </Link>
+                  </>
+                ) : (
+                  <p className="leading-relaxed text-[var(--ink-900)]">
+                    Every stage is complete. Record the award decision in <Link to={`/review?project=${id}`} className="underline decoration-[var(--accent)] underline-offset-4">Review &amp; approve</Link>.
+                  </p>
+                )
+              )}
+            </PanelBody>
+          </Panel>
+        </div>
+
+        <Panel>
+          <PanelHeader label="PENDING ACTIONS" meta={stageLoaded ? `${pending.length}` : undefined} />
+          <PanelBody className="p-0">
+            {!stageLoaded ? (
+              <p className="px-5 py-3 text-[13px] text-[var(--ink-600)]">Loading…</p>
+            ) : pending.length === 0 ? (
+              <p className="px-5 py-3 text-[13px] text-[var(--ink-600)]">Nothing needs your attention right now.</p>
+            ) : (
+              <ul className="divide-y divide-[var(--rule)]" data-testid="project-pending">
+                {pending.map((a) => (
+                  <li key={a.label} className="flex items-center justify-between gap-3 px-5 py-2.5 text-[13px]">
+                    <span className="text-[var(--ink-900)]">{a.label}</span>
+                    <Link to={{ hash: a.hash }} className="shrink-0 text-[12px] text-[var(--ink-600)] underline-offset-4 hover:underline">Open</Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </PanelBody>
+        </Panel>
+      </section>
+
+      <section id="sec-requirements" className="scroll-mt-14 space-y-6">
+        <GroupHeader title="Requirements & documents" blurb="The BOQ and its requirement lines, the supplier quotations, and the attribute evidence used to check them. Upload and parse files here." />
+
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <Panel>
           <PanelHeader
             label="DOCUMENTS"
@@ -404,6 +665,8 @@ export default function ProjectDetail() {
                 <DocumentTable
                   documents={documents}
                   currentSupplierByDoc={currentSupplierByDoc}
+                  parsedItemCountByDoc={parsedItemCountByDoc}
+                  projectId={id}
                   busyId={
                     extractMutation.isPending ? extractMutation.variables ?? null
                     : parseMutation.isPending ? parseMutation.variables ?? null
@@ -500,14 +763,65 @@ export default function ProjectDetail() {
         </Panel>
       </div>
 
-      <section id="sec-items"><ItemsSection projectId={id} enabled={projectKnown} /></section>
-      <section id="sec-matching"><MatchingSection projectId={id} enabled={projectKnown} /></section>
-      <section id="sec-attribute-seed"><AttributeSeedSection projectId={id} enabled={projectKnown} /></section>
-      <section id="sec-speccheck"><SpecCheckSection projectId={id} enabled={projectKnown} /></section>
-      <section id="sec-anomaly"><AnomalySection projectId={id} enabled={projectKnown} /></section>
-      <section id="sec-riskgraph"><RiskGraphSection projectId={id} enabled={projectKnown} /></section>
-      <section id="sec-decisiontrace"><DecisionTraceSection projectId={id} enabled={projectKnown} /></section>
-      <section id="sec-bidlevel"><BidLevelSection projectId={id} enabled={projectKnown} /></section>
+        <ItemsSection projectId={id} enabled={projectKnown} />
+        <BoqValidationPanel projectId={id} enabled={projectKnown} />
+        <AttributeSeedSection projectId={id} enabled={projectKnown} />
+      </section>
+
+      <section id="sec-suppliers" className="scroll-mt-14 space-y-6">
+        <GroupHeader title="Suppliers & quotations" blurb="The suppliers invited to this project, the quotations they submitted, and the side-by-side commercial comparison. Clarifications and delivery commitments live here too." />
+        <ProjectSuppliers projectId={id} enabled={projectKnown} />
+        <BidLevelSection projectId={id} enabled={projectKnown} />
+        <ProjectSchedule projectId={id} enabled={projectKnown} />
+      </section>
+
+      <section id="sec-evaluation" className="scroll-mt-14 space-y-6">
+        <GroupHeader title="Evaluation & decision" blurb="Specification matching, compliance findings, price anomalies, risk and the supporting evidence that feed the final human decision. Nothing is approved automatically." />
+        <EvaluationSummary
+          loaded={stageLoaded && checks !== undefined && rootFlagsQuery.data !== undefined && evalStatusQuery.data !== undefined}
+          matchCount={matchCount}
+          specCheckStatus={evalStatusQuery.data?.speccheck ?? null}
+          anomalyStatus={evalStatusQuery.data?.price_anomaly ?? null}
+          failedChecks={failedChecks ?? 0}
+          unverifiedChecks={unverifiedChecks ?? 0}
+          openFlags={openFlags ?? 0}
+          projectId={id}
+        />
+        <div id="sec-matching" className="scroll-mt-14"><MatchingSection projectId={id} enabled={projectKnown} /></div>
+        <ProjectSpecialists projectId={id} enabled={projectKnown} />
+        <div id="sec-compliance" className="scroll-mt-14"><SpecCheckSection projectId={id} enabled={projectKnown} /></div>
+        <div id="sec-anomalies" className="scroll-mt-14"><AnomalySection projectId={id} enabled={projectKnown} /></div>
+        <RiskGraphSection projectId={id} enabled={projectKnown} />
+        <DecisionTraceSection projectId={id} enabled={projectKnown} />
+        <Panel>
+          <PanelHeader label="PROCUREMENT REPORT" />
+          <PanelBody className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[13px] leading-relaxed text-[var(--ink-600)]">
+              A single evidence-backed report of this project's evaluation — technical, commercial, compliance, risk, scores and human-review status — generated from the persisted results.
+            </p>
+            <Link
+              to={`/projects/${id}/report`}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-[2px] border border-[var(--rule)] px-3 py-2 text-[13px] font-medium text-[var(--ink-900)] hover:bg-[var(--surface-sunk)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2"
+            >
+              Generate report <ArrowRight className="h-4 w-4" aria-hidden />
+            </Link>
+          </PanelBody>
+        </Panel>
+        <Panel>
+          <PanelHeader label="HUMAN DECISION" />
+          <PanelBody className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[13px] leading-relaxed text-[var(--ink-600)]">
+              The system never awards a supplier. Record the decision, with its reason, in the review workspace.
+            </p>
+            <Link
+              to={`/review?project=${id}`}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-[2px] bg-[var(--accent)] px-3 py-2 text-[13px] font-medium text-[var(--accent-contrast)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2"
+            >
+              Review &amp; approve <ArrowRight className="h-4 w-4" aria-hidden />
+            </Link>
+          </PanelBody>
+        </Panel>
+      </section>
     </div>
     <EvidenceDialog target={viewerTarget} onClose={() => setViewerTarget(null)} />
     </EvidenceContext.Provider>
@@ -515,136 +829,238 @@ export default function ProjectDetail() {
 }
 
 // ============================================================================
-// Attribute seed — upload the two JSON files that enable SpecCheck.
+// SpecCheck preparation — attribute-seed entry point.
+//
+// The JSON file-upload controls have been withdrawn from the buyer/supplier
+// UI (admin-only API now). A structured in-page editor is scheduled next;
+// until that lands, the panel explains what SpecCheck will say when no
+// requirements are seeded and how to proceed.
 // ============================================================================
 
-function AttributeSeedSection({ projectId, enabled }: { projectId: string; enabled: boolean }) {
-  const queryClient = useQueryClient();
-  const [boqFile, setBoqFile] = useState<File | null>(null);
-  const [dsFile, setDsFile] = useState<File | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [successResult, setSuccessResult] = useState<AttributeSeedResult | null>(null);
-
-  const mut = useMutation<AttributeSeedResult, Error, { boq: File; ds: File }>({
-    mutationFn: ({ boq, ds }) => seedProjectAttributes(projectId, boq, ds),
-    onSuccess: (res) => {
-      setFormError(null);
-      setSuccessResult(res);
-      setBoqFile(null);
-      setDsFile(null);
-      // Attribute-driven downstream views need to re-run their queries.
-      void queryClient.invalidateQueries({ queryKey: ["project-boq-items", projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-quote-items", projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-compliance-checks", projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["project-riskgraph", projectId] });
-    },
-    onError: (err) => {
-      setSuccessResult(null);
-      if (err instanceof ApiError && err.status === 400 && err.body
-          && typeof err.body === "object"
-          && (err.body as { detail?: unknown }).detail) {
-        const detail = (err.body as { detail?: unknown }).detail;
-        if (detail && typeof detail === "object" && Array.isArray((detail as { errors?: unknown }).errors)) {
-          const errors = (detail as { errors: string[] }).errors;
-          setFormError(`Attribute file validation failed: ${errors.join("; ")}`);
-          return;
-        }
-        if (typeof detail === "string") {
-          setFormError(`${err.status} · ${detail}`);
-          return;
-        }
-      }
-      setFormError(err instanceof ApiError ? `${err.status} · ${err.message}` : err.message);
-    },
-  });
-
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    if (!boqFile || !dsFile) {
-      setFormError("Both files are required: BOQ attributes JSON + datasheets JSON.");
-      setSuccessResult(null);
-      return;
-    }
-    setFormError(null);
-    setSuccessResult(null);
-    mut.mutate({ boq: boqFile, ds: dsFile });
-  }
-
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+function AttributeSeedSection({ projectId: _projectId, enabled: _enabled }: { projectId: string; enabled: boolean }) {
   return (
     <Panel>
-      <PanelHeader
-        label="ATTRIBUTE SEED"
-        meta={mut.isPending ? "SEEDING…" : undefined}
-      />
+      <PanelHeader label="SPECCHECK PREPARATION" />
       <PanelBody>
-        <p className="mb-4 border-l-2 border-[var(--accent)] bg-[var(--surface-sunk)] px-3 py-2 text-[12px] text-[var(--ink-600)]">
-          Seeding populates <span className="font-mono">BoqItem.attributes</span> + <span className="font-mono">QuoteItem.attributes</span> so SpecCheck has something to evaluate.
-          Seeding <strong>does NOT establish compliance</strong> — the subsequent SpecCheck run decides compliant / non_compliant / unknown per attribute.
-          Until seeding is done with at least one mandatory attribute, every supplier's eligibility stays <span className="font-mono">"pending"</span> with reason <span className="font-mono">"no_mandatory_attributes_seeded"</span>, and approvals are refused.
+        <p
+          className="mb-3 border-l-2 border-[var(--accent)] bg-[var(--surface-sunk)] px-3 py-2 text-[12px] text-[var(--ink-600)]"
+          data-testid="attribute-seed-placeholder"
+        >
+          A guided editor for BOQ requirements and supplier evidence is in
+          preparation. Until it lands, SpecCheck will correctly report
+          <span className="font-mono"> no_requirements_for_boq_line </span>
+          warnings for every BOQ line that has no seeded requirement — nothing
+          is silently treated as compliant.
         </p>
-
-        <form onSubmit={handleSubmit} className="grid gap-4 md:grid-cols-2" noValidate aria-label="Attribute seed form">
-          <Field label="BOQ ATTRIBUTES JSON" htmlFor="seed-boq-file" required>
-            <input
-              id="seed-boq-file"
-              type="file"
-              accept=".json,application/json"
-              onChange={(e) => setBoqFile(e.target.files?.[0] ?? null)}
-              disabled={!enabled || mut.isPending}
-              data-testid="attribute-seed-boq-file"
-              className={fileInputClass}
-            />
-          </Field>
-          <Field label="DATASHEETS JSON" htmlFor="seed-ds-file" required>
-            <input
-              id="seed-ds-file"
-              type="file"
-              accept=".json,application/json"
-              onChange={(e) => setDsFile(e.target.files?.[0] ?? null)}
-              disabled={!enabled || mut.isPending}
-              data-testid="attribute-seed-ds-file"
-              className={fileInputClass}
-            />
-          </Field>
-
-          <div className="md:col-span-2 space-y-3">
-            {formError && <InlineError>{formError}</InlineError>}
-            {successResult && (
-              <InlineSuccess>
-                <div className="font-mono text-[12px]">
-                  Seeded — BoqItem updated: <strong>{successResult.boq_updated}</strong> · QuoteItem updated: <strong>{successResult.quote_updated}</strong>.
-                </div>
-                {successResult.warnings.length > 0 && (
-                  <ul className="mt-2 list-disc pl-5 font-mono text-[11px] text-[var(--ink-600)]">
-                    {successResult.warnings.map((w, i) => (
-                      <li key={i} data-testid={`attribute-seed-warning-${i}`}>{w}</li>
-                    ))}
-                  </ul>
-                )}
-                <div className="mt-2 font-mono text-[11px] text-[var(--ink-400)]">
-                  Run SpecCheck next to produce authoritative compliance rows. Seeding alone does not establish compliance.
-                </div>
-              </InlineSuccess>
-            )}
-            <div>
-              <Button
-                type="submit"
-                disabled={!enabled || mut.isPending}
-                data-testid="attribute-seed-submit"
-              >
-                {mut.isPending ? "Seeding…" : "Seed attributes"}
-              </Button>
-            </div>
-          </div>
-        </form>
+        <ul className="list-disc space-y-1 pl-5 text-[13px] text-[var(--ink-700)]">
+          <li>Every supplier's eligibility stays <span className="font-mono">"pending"</span> with reason <span className="font-mono">"no_mandatory_attributes_seeded"</span> until at least one mandatory attribute is seeded on every BOQ line.</li>
+          <li>Decision approval is refused while attributes remain unseeded.</li>
+          <li>Manual JSON upload is no longer available to ordinary users. If seeding is urgent on this project, ask a Platform Admin.</li>
+        </ul>
       </PanelBody>
     </Panel>
   );
 }
 
-const fileInputClass =
-  "w-full rounded-[2px] border border-[var(--rule)] bg-[var(--surface-paper)] px-3 py-2 text-[13px] text-[var(--ink-900)] file:mr-3 file:rounded-[2px] file:border file:border-[var(--rule)] file:bg-[var(--surface-sunk)] file:px-3 file:py-1 file:text-[11px] file:uppercase file:tracking-[0.1em] disabled:opacity-60";
 
+// A workspace group heading: names one of the four primary project areas.
+function GroupHeader({ title, blurb }: { title: string; blurb: string }) {
+  return (
+    <div className="border-b border-[var(--rule)] pb-2.5">
+      <h2 className="font-serif text-[22px] font-medium leading-tight text-[var(--ink-900)]">{title}</h2>
+      <p className="mt-1 max-w-3xl text-[13px] leading-[1.5] text-[var(--ink-600)]">{blurb}</p>
+    </div>
+  );
+}
+
+/** Plain-language consolidation of what the evaluation services have and have
+ *  not produced. It never treats missing results as a pass: a service that was
+ *  not run reads "not run yet", not "compliant". */
+function EvaluationSummary({
+  loaded, matchCount, specCheckStatus, anomalyStatus, failedChecks, unverifiedChecks, openFlags, projectId,
+}: {
+  loaded: boolean;
+  matchCount: number;
+  specCheckStatus: { status: string; finished_at: string | null; error_code: string | null } | null;
+  anomalyStatus: { status: string; finished_at: string | null; error_code: string | null } | null;
+  failedChecks: number;
+  unverifiedChecks: number;
+  openFlags: number;
+  projectId: string;
+}) {
+  // A persisted AgentRun row is authoritative: completed means the check
+  // actually ran, regardless of how many downstream rows it produced.
+  // Failed means the run raised — reviewers must retry. Zero findings on a
+  // completed run is still COMPLETED; the panel text shows that it is not
+  // interpreted as compliance.
+  type Status = { kind: "ok" | "review" | "unknown" | "neutral" | "risk"; text: string };
+  const state = (
+    s: { status: string; finished_at: string | null } | null,
+    bad: number,
+    unknown = 0,
+  ): Status =>
+    s === null ? { kind: "neutral", text: "Not run yet" }
+      : s.status === "failed" ? { kind: "risk", text: "Failed — retry" }
+      : s.status === "completed"
+        ? bad > 0 ? { kind: "review", text: `Completed — ${bad} to review` }
+        : unknown > 0 ? { kind: "unknown", text: `Completed — ${unknown} unverified` }
+        : { kind: "ok", text: "Completed — no findings" }
+      : { kind: "neutral", text: "Running…" };
+  const rows = [
+    { label: "Specification matching", ...( matchCount > 0 ? { kind: "ok" as const, text: `${matchCount} matched` } : { kind: "neutral" as const, text: "Not run yet" }), hash: "sec-matching" },
+    { label: "Compliance (SpecCheck)", ...state(specCheckStatus, failedChecks, unverifiedChecks), hash: "sec-compliance" },
+    { label: "Price anomalies", ...state(anomalyStatus, openFlags), hash: "sec-anomalies" },
+  ];
+  return (
+    <Panel>
+      <PanelHeader label="EVALUATION SUMMARY" meta={loaded ? undefined : "LOADING"} />
+      <PanelBody className="p-0">
+        {!loaded ? (
+          <p className="px-5 py-3 text-[13px] text-[var(--ink-600)]">Reading evaluation results…</p>
+        ) : (
+          <ul className="divide-y divide-[var(--rule)]">
+            {rows.map((r) => (
+              <li key={r.label} className="flex items-center justify-between gap-3 px-5 py-2.5 text-[13px]">
+                <Link
+                  to={`/projects/${projectId}#${r.hash}`}
+                  className="text-[var(--ink-900)] underline decoration-[var(--rule)] decoration-1 underline-offset-4 hover:decoration-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                >
+                  {r.label}
+                </Link>
+                <StatusPill kind={r.kind}>{r.text}</StatusPill>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="border-t border-[var(--rule)] px-5 py-2.5 text-[12px] text-[var(--ink-400)]">
+          Results below are produced by the project's own checks; run each from its panel. A check that has not run is shown as pending, never as compliant.{" "}
+          <Link to={`/review?project=${projectId}`} className="underline underline-offset-4">Go to review</Link> to record the decision.
+        </p>
+      </PanelBody>
+    </Panel>
+  );
+}
+
+// ============================================================================
+// BOQ validation (B04) — automated extraction checks over the parsed lines.
+// Highlights only lines needing attention; clean lines are auto-accepted.
+// Computed on read — nothing is written, nothing is auto-resolved.
+// ============================================================================
+
+const BOQ_CONFIDENCE_KIND: Record<BoqItemValidation["confidence"], StatusKind> = {
+  high: "ok",
+  medium: "review",
+  low: "risk",
+};
+
+export function BoqValidationPanel({ projectId, enabled }: { projectId: string; enabled: boolean }) {
+  const query = useQuery<BoqValidation>({
+    queryKey: ["boq-validation", projectId],
+    queryFn: ({ signal }) => getBoqValidation(projectId, signal),
+    enabled,
+  });
+
+  const review = (query.data?.items ?? []).filter((i) => i.status === "review");
+
+  return (
+    <Panel>
+      <PanelHeader
+        label="EXTRACTION REVIEW"
+        meta={query.data ? `${query.data.needs_review} TO REVIEW` : query.isFetching ? "SYNCING" : undefined}
+      />
+      <PanelBody className="space-y-4">
+        <p className="text-[12px] leading-relaxed text-[var(--ink-600)]">
+          Automated checks on the extracted BOQ. Clean lines with source evidence are auto-accepted; every line with a finding is routed here for your review. Nothing is invented and no conflict is resolved automatically.
+        </p>
+        {query.isLoading ? (
+          <p className="text-[13px] text-[var(--ink-600)]">Running validation…</p>
+        ) : query.isError ? (
+          <ErrorNotice
+            title="Could not load BOQ validation"
+            detail={query.error instanceof Error ? query.error.message : String(query.error)}
+          />
+        ) : !query.data || query.data.total_items === 0 ? (
+          <EmptyState
+            title="No BOQ lines to validate"
+            description="Parse a BOQ document above. Validation runs automatically on the parsed lines — nothing is fabricated."
+          />
+        ) : (
+          <>
+            <div className="flex flex-wrap gap-5 text-[13px]">
+              <Figure label="BOQ lines" value={query.data.total_items} />
+              <Figure label="Auto-accepted" value={query.data.auto_accepted} caption="clean, with evidence" />
+              <Figure label="Need review" value={query.data.needs_review} caption="flagged below" />
+            </div>
+            {review.length === 0 ? (
+              <p className="text-[13px] text-[var(--flag-ok)]">
+                All {query.data.total_items} line{query.data.total_items === 1 ? "" : "s"} passed automated checks and were auto-accepted.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-[13px] table-fixed">
+                  <thead>
+                    <tr className="border-b border-[var(--rule)] text-left">
+                      <Th className="w-[6%]">LINE</Th>
+                      <Th className="w-[30%]">EXTRACTED ITEM</Th>
+                      <Th className="w-[12%]">CONFIDENCE</Th>
+                      <Th>FINDINGS</Th>
+                      <Th className="w-[14%] text-right">SOURCE</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {review.map((it) => (
+                      <tr
+                        key={it.boq_item_id}
+                        className="border-b border-[var(--rule)] last:border-b-0 align-top"
+                        data-testid={`boq-review-${it.line_no}`}
+                      >
+                        <Td className="font-mono tabular-nums text-[var(--ink-600)]">{it.line_no}</Td>
+                        <Td>
+                          <div className="font-medium text-[var(--ink-900)]">{it.item_code ?? "—"}</div>
+                          <div className="text-[12px] text-[var(--ink-600)] truncate" title={it.description ?? undefined}>
+                            {it.description ?? "(no description extracted)"}
+                          </div>
+                        </Td>
+                        <Td>
+                          <StatusPill kind={BOQ_CONFIDENCE_KIND[it.confidence]}>{it.confidence}</StatusPill>
+                        </Td>
+                        <Td>
+                          <ul className="space-y-1">
+                            {it.findings.map((f, idx) => (
+                              <li key={idx} className="flex items-start gap-1.5">
+                                <span
+                                  className={cn(
+                                    "mt-[3px] inline-block h-1.5 w-1.5 shrink-0 rounded-full",
+                                    f.severity === "blocking" ? "bg-[var(--flag-risk)]" : "bg-[var(--flag-review)]",
+                                  )}
+                                  aria-hidden
+                                />
+                                <span className="text-[var(--ink-900)]">
+                                  {f.message}
+                                  <span className="ml-1 font-mono text-[11px] uppercase text-[var(--ink-400)]">{f.severity}</span>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </Td>
+                        <Td className="text-right font-mono text-[12px] tabular-nums text-[var(--ink-600)]">
+                          {it.has_source_evidence
+                            ? `p.${it.source_page ?? "?"}${it.source_line != null ? ` · l.${it.source_line}` : ""}`
+                            : <span className="text-[var(--flag-review)]">no evidence</span>}
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </PanelBody>
+    </Panel>
+  );
+}
 
 // ============================================================================
 // Items (BOQ + Quotation) — read-only view of what the parser produced.
@@ -1302,14 +1718,18 @@ function MatchingSection({ projectId, enabled }: { projectId: string; enabled: b
 function DocumentTable({
   documents,
   currentSupplierByDoc,
+  parsedItemCountByDoc,
   busyId,
+  projectId,
   onExtract,
   onParse,
   onDelete,
 }: {
   documents: DocumentSummary[];
   currentSupplierByDoc: Map<string, { id: string; name: string } | null>;
+  parsedItemCountByDoc: Map<string, number>;
   busyId: string | null;
+  projectId: string;
   onExtract: (id: string) => void;
   onParse: (id: string) => void;
   onDelete: (doc: DocumentSummary) => void;
@@ -1339,7 +1759,7 @@ function DocumentTable({
               className="border-b border-[var(--rule)] last:border-b-0 hover:bg-[var(--surface-sunk)]"
             >
               <Td className="font-mono text-[12px] text-[var(--ink-600)] tabular-nums truncate">
-                {shortId(d.id)}
+                {d.display_id ?? shortId(d.id)}
               </Td>
               <Td>
                 <div className="font-medium text-[var(--ink-900)] truncate" title={d.filename}>
@@ -1357,8 +1777,21 @@ function DocumentTable({
               <Td className="uppercase font-mono text-[12px] text-[var(--ink-600)]">{d.type}</Td>
               <Td>
                 <StatusPill kind={documentParseStatusToKind(d.parse_status)}>
-                  {d.parse_status}
+                  {documentParseLabel(d.parse_status)}
                 </StatusPill>
+                {d.parse_status === "parsed" && d.type !== "datasheet" && (
+                  <div
+                    className="mt-1 font-mono text-[11px] text-[var(--ink-600)]"
+                    data-testid={`doc-items-count-${d.id}`}
+                  >
+                    {(() => {
+                      const n = parsedItemCountByDoc.get(d.id) ?? 0;
+                      return n === 0
+                        ? "0 items parsed"
+                        : `${n} item${n === 1 ? "" : "s"} parsed`;
+                    })()}
+                  </div>
+                )}
               </Td>
               <Td className="text-right font-mono text-[12px] tabular-nums text-[var(--ink-600)]">
                 {formatDateTime(d.created_at)}
@@ -1384,6 +1817,16 @@ function DocumentTable({
                     data-testid={`doc-parse-${d.id}`}
                   >
                     Parse items
+                  </Button>
+                  <Button asChild variant="outline" size="sm">
+                    <a
+                      href={documentDownloadUrl(projectId, d.id)}
+                      download={d.filename}
+                      data-testid={`doc-download-${d.id}`}
+                      aria-label={`Download ${d.filename}`}
+                    >
+                      Download
+                    </a>
                   </Button>
                   <Button
                     type="button"
@@ -1601,14 +2044,19 @@ function SpecCheckSection({ projectId, enabled }: { projectId: string; enabled: 
 
   function invalidateChecks() {
     void queryClient.invalidateQueries({ queryKey: ["project-compliance-checks", projectId] });
+    // Evaluation-status card reads the latest AgentRun; refresh it too so the
+    // "Completed" badge appears immediately after a successful run.
+    void queryClient.invalidateQueries({ queryKey: ["project-evaluation-status", projectId] });
   }
 
   const runMutation = useMutation<SpecCheckResult, Error, void>({
     mutationFn: () => runSpecCheck(projectId),
     onSuccess: (res) => {
       setActionError(null);
+      const warn = formatSpecCheckWarnings(res.warnings);
       setLastActionMsg(
-        `SpecCheck complete — compliant: ${res.counts_by_result.compliant ?? 0} · non_compliant: ${res.counts_by_result.non_compliant ?? 0} · unknown: ${res.counts_by_result.unknown ?? 0} · preserved: ${res.rows_preserved_reviewed}.`,
+        `SpecCheck complete — compliant: ${res.counts_by_result.compliant ?? 0} · non_compliant: ${res.counts_by_result.non_compliant ?? 0} · unknown: ${res.counts_by_result.unknown ?? 0} · preserved: ${res.rows_preserved_reviewed}.` +
+          (warn ? ` Warnings: ${warn}.` : ""),
       );
       invalidateChecks();
     },
@@ -2015,14 +2463,17 @@ function AnomalySection({ projectId, enabled }: { projectId: string; enabled: bo
 
   function invalidateFlags() {
     void queryClient.invalidateQueries({ queryKey: ["project-anomaly-flags", projectId] });
+    void queryClient.invalidateQueries({ queryKey: ["project-evaluation-status", projectId] });
   }
 
   const scanMutation = useMutation<AnomalyScanResult, Error, void>({
     mutationFn: () => runAnomalyScan(projectId, "confirmed"),
     onSuccess: (res) => {
       setActionError(null);
+      const warn = formatAnomalyWarnings(res.warnings);
       setLastActionMsg(
-        `Scan complete — created ${res.flags_created} · updated ${res.flags_updated} · preserved ${res.flags_preserved_reviewed}. Scanned ${res.groups_scanned} peer group${res.groups_scanned === 1 ? "" : "s"}.`,
+        `Scan complete — created ${res.flags_created} · updated ${res.flags_updated} · preserved ${res.flags_preserved_reviewed}. Scanned ${res.groups_scanned} peer group${res.groups_scanned === 1 ? "" : "s"}.` +
+          (warn ? ` Insufficient data for some lines: ${warn}.` : ""),
       );
       invalidateFlags();
     },

@@ -1,0 +1,18 @@
+{
+  "null_counts": {
+    "project.organization_id": 6,
+    "supplier.organization_id": 4,
+    "document.organization_id": 17,
+    "document.uploader_organization_id": 17
+  },
+  "rows_written": {
+    "projects": 6,
+    "suppliers": 4,
+    "documents": 17
+  },
+  "files_written": {
+    "projects": "..\\t31_backfill_templates_migration_test\\projects.csv",
+    "suppliers": "..\\t31_backfill_templates_migration_test\\suppliers.csv",
+    "documents": "..\\t31_backfill_templates_migration_test\\documents.csv"
+  }
+}

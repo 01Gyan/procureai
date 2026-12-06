@@ -45,20 +45,32 @@ def _build_scenario(
     with_landed: bool = True,
     boq_voltage: str = "415V",
     quote_voltage: str = "415V",
+    org_id=None,
+    supplier_org_id=None,
 ) -> dict[str, Any]:
+    # Suppliers default to the project's tenant so the V2 cross-tenant
+    # guard on review/match/document endpoints doesn't block in-tenant
+    # writes. Callers can pass supplier_org_id explicitly to test leaks.
+    if supplier_org_id is None:
+        supplier_org_id = org_id
     """One BOQ line + N suppliers, each with 1 confirmed match + 1 check.
 
     All suppliers eligible by default. Pass ``compliance_result='non_compliant'``
     (mandatory) to force ineligible, ``'unknown'`` to force pending. The
     ``*_voltage`` pair controls what a SpecCheck re-run would recompute.
     """
-    project = Project(name="T8 integration", status="draft")
+    project = Project(name="T8 integration", status="draft", organization_id=org_id)
     db.add(project)
     db.flush()
 
+    # Migration 0010 makes organization_id / uploader_organization_id
+    # NOT NULL on document. Tests predate that migration so we stamp
+    # both from the project's org when one is given; None preserves
+    # the legacy behavior for org_id=None callers (if any still pass).
     boq_doc = Document(
         project_id=project.id, type="boq", filename="boq.pdf",
         storage_ref="/dev/null", parse_status="parsed",
+        organization_id=org_id, uploader_organization_id=org_id,
     )
     db.add(boq_doc)
     db.flush()
@@ -91,7 +103,7 @@ def _build_scenario(
     matches: list[ItemMatch] = []
     checks: list[ComplianceCheck] = []
     for i in range(num_suppliers):
-        s = Supplier(name=f"T8 Supplier {i}")
+        s = Supplier(name=f"T8 Supplier {i}", organization_id=supplier_org_id)
         db.add(s)
         db.flush()
         suppliers.append(s)
@@ -100,6 +112,8 @@ def _build_scenario(
             project_id=project.id, type="quotation",
             filename=f"q_{i}.pdf", storage_ref="/dev/null",
             parse_status="parsed",
+            organization_id=org_id,
+            uploader_organization_id=supplier_org_id,
         )
         db.add(q_doc)
         db.flush()
@@ -174,12 +188,12 @@ def _as_decimal(v: Any) -> Decimal:
 # ============================================================================
 
 
-def test_approve_eligible_supplier_returns_201(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=1)
+def test_approve_eligible_supplier_returns_201(client, v2_buyer_client, db_session):
+    s = _build_scenario(db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=1)
     project_id = str(s["project"].id)
     supplier_id = str(s["suppliers"][0].id)
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/projects/{project_id}/suppliers/{supplier_id}/review",
         json=_review_body("approved"),
     )
@@ -203,15 +217,15 @@ def test_approve_eligible_supplier_returns_201(client, db_session):
     assert row.identity_verified is True
 
 
-def test_approve_ineligible_supplier_returns_409(client, db_session):
+def test_approve_ineligible_supplier_returns_409(client, v2_buyer_client, db_session):
     s = _build_scenario(
-        db_session, num_suppliers=1, compliance_result="non_compliant",
+        db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=1, compliance_result="non_compliant",
         boq_voltage="415V", quote_voltage="240V",  # make the mismatch real
     )
     project_id = str(s["project"].id)
     supplier_id = str(s["suppliers"][0].id)
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/projects/{project_id}/suppliers/{supplier_id}/review",
         json=_review_body("approved"),
     )
@@ -224,14 +238,14 @@ def test_approve_ineligible_supplier_returns_409(client, db_session):
     assert db_session.scalar(select(Review).where(Review.project_id == s["project"].id)) is None
 
 
-def test_approve_pending_supplier_returns_409(client, db_session):
+def test_approve_pending_supplier_returns_409(client, v2_buyer_client, db_session):
     s = _build_scenario(
-        db_session, num_suppliers=1, compliance_result="unknown",
+        db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=1, compliance_result="unknown",
     )
     project_id = str(s["project"].id)
     supplier_id = str(s["suppliers"][0].id)
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/projects/{project_id}/suppliers/{supplier_id}/review",
         json=_review_body("approved"),
     )
@@ -243,16 +257,16 @@ def test_approve_pending_supplier_returns_409(client, db_session):
     assert db_session.scalar(select(Review).where(Review.project_id == s["project"].id)) is None
 
 
-def test_reject_ineligible_supplier_succeeds(client, db_session):
+def test_reject_ineligible_supplier_succeeds(client, v2_buyer_client, db_session):
     """Rejection and needs_more_info must work in any eligibility state."""
     s = _build_scenario(
-        db_session, num_suppliers=1, compliance_result="non_compliant",
+        db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=1, compliance_result="non_compliant",
         boq_voltage="415V", quote_voltage="240V",
     )
     project_id = str(s["project"].id)
     supplier_id = str(s["suppliers"][0].id)
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/projects/{project_id}/suppliers/{supplier_id}/review",
         json=_review_body("rejected", rationale="voltage mismatch"),
     )
@@ -265,15 +279,15 @@ def test_reject_ineligible_supplier_succeeds(client, db_session):
 # ============================================================================
 
 
-def test_second_review_supersedes_with_200_and_snapshot(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=1)
+def test_second_review_supersedes_with_200_and_snapshot(client, v2_buyer_client, db_session):
+    s = _build_scenario(db_session, num_suppliers=1, org_id=v2_buyer_client.buyer_org_id)
     project_id = str(s["project"].id)
     supplier_id = str(s["suppliers"][0].id)
     url = f"/projects/{project_id}/suppliers/{supplier_id}/review"
 
-    first = client.post(url, json=_review_body("approved", rationale="first pass"))
+    first = v2_buyer_client.post(url, json=_review_body("approved", rationale="first pass"))
     assert first.status_code == 201, first.text
-    second = client.post(url, json=_review_body("needs_more_info", rationale="pause"))
+    second = v2_buyer_client.post(url, json=_review_body("needs_more_info", rationale="pause"))
     assert second.status_code == 200, second.text
     body = second.json()
     assert body["supersedes_previous_decision"] is True
@@ -298,12 +312,12 @@ def test_second_review_supersedes_with_200_and_snapshot(client, db_session):
 # ============================================================================
 
 
-def test_override_notes_preserved_when_omitted(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=1)
+def test_override_notes_preserved_when_omitted(client, v2_buyer_client, db_session):
+    s = _build_scenario(db_session, num_suppliers=1, org_id=v2_buyer_client.buyer_org_id)
     check_id = str(s["checks"][0].id)
     url = f"/compliance-checks/{check_id}/override"
 
-    r1 = client.post(url, json={
+    r1 = v2_buyer_client.post(url, json={
         "override_result": "compliant", "reviewer": "Gyan",
         "notes": "first pass",
     })
@@ -311,7 +325,7 @@ def test_override_notes_preserved_when_omitted(client, db_session):
     assert r1.json()["notes"] == "first pass"
 
     # Second POST omits "notes" entirely — must preserve.
-    r2 = client.post(url, json={
+    r2 = v2_buyer_client.post(url, json={
         "override_result": "unknown", "reviewer": "Gyan",
     })
     assert r2.status_code == 200, r2.text
@@ -328,17 +342,17 @@ def test_override_notes_preserved_when_omitted(client, db_session):
     assert row.override_result == "unknown"
 
 
-def test_override_notes_cleared_on_explicit_null(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=1)
+def test_override_notes_cleared_on_explicit_null(client, v2_buyer_client, db_session):
+    s = _build_scenario(db_session, num_suppliers=1, org_id=v2_buyer_client.buyer_org_id)
     check_id = str(s["checks"][0].id)
     url = f"/compliance-checks/{check_id}/override"
 
-    r1 = client.post(url, json={
+    r1 = v2_buyer_client.post(url, json={
         "override_result": "compliant", "reviewer": "Gyan",
         "notes": "about to clear",
     })
     assert r1.status_code == 200
-    r2 = client.post(url, json={
+    r2 = v2_buyer_client.post(url, json={
         "override_result": "compliant", "reviewer": "Gyan",
         "notes": None,
     })
@@ -354,18 +368,18 @@ def test_override_notes_cleared_on_explicit_null(client, db_session):
 # ============================================================================
 
 
-def test_speccheck_rerun_preserves_active_override(client, db_session):
+def test_speccheck_rerun_preserves_active_override(client, v2_buyer_client, db_session):
     """Active override: row stays frozen on re-run — original result and
     override are both preserved."""
     s = _build_scenario(
-        db_session, num_suppliers=1, compliance_result="non_compliant",
+        db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=1, compliance_result="non_compliant",
         # BOQ and quote attrs match — so a re-run WOULD compute "compliant"
         # if preservation were not in force.
         boq_voltage="415V", quote_voltage="415V",
     )
     check_id = str(s["checks"][0].id)
 
-    r = client.post(
+    r = v2_buyer_client.post(
         f"/compliance-checks/{check_id}/override",
         json={"override_result": "compliant", "reviewer": "Gyan",
               "override_reason": "revision B datasheet"},
@@ -386,23 +400,23 @@ def test_speccheck_rerun_preserves_active_override(client, db_session):
 
 
 def test_speccheck_rerun_after_cleared_override_refreshes_automated_columns(
-    client, db_session,
+    client, v2_buyer_client, db_session,
 ):
     """Cleared override (override_result=null) must re-enter the else branch
     so stale automated columns refresh on the next re-run."""
     s = _build_scenario(
-        db_session, num_suppliers=1, compliance_result="non_compliant",
+        db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=1, compliance_result="non_compliant",
         boq_voltage="415V", quote_voltage="415V",  # re-run will compute compliant
     )
     check_id = str(s["checks"][0].id)
 
     # Set and then clear the override in two POSTs.
-    r1 = client.post(
+    r1 = v2_buyer_client.post(
         f"/compliance-checks/{check_id}/override",
         json={"override_result": "compliant", "reviewer": "Gyan"},
     )
     assert r1.status_code == 200
-    r2 = client.post(
+    r2 = v2_buyer_client.post(
         f"/compliance-checks/{check_id}/override",
         json={"override_result": None, "reviewer": "Gyan"},
     )
@@ -426,11 +440,11 @@ def test_speccheck_rerun_after_cleared_override_refreshes_automated_columns(
 # ============================================================================
 
 
-def test_riskgraph_returns_shape_and_disclaimer(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=2)
+def test_riskgraph_returns_shape_and_disclaimer(v2_buyer_client, db_session):
+    s = _build_scenario(db_session, num_suppliers=2, org_id=v2_buyer_client.buyer_org_id)
     project_id = str(s["project"].id)
 
-    r = client.get(f"/projects/{project_id}/riskgraph")
+    r = v2_buyer_client.get(f"/projects/{project_id}/riskgraph")
     assert r.status_code == 200, r.text
     body = r.json()
     assert "RiskGraph" in body["disclaimer"]
@@ -448,13 +462,14 @@ def test_riskgraph_returns_shape_and_disclaimer(client, db_session):
             assert key in entry["risks"]
 
 
-def test_riskgraph_ineligible_carries_evidence_refs(client, db_session):
+def test_riskgraph_ineligible_carries_evidence_refs(v2_buyer_client, db_session):
     s = _build_scenario(
         db_session, num_suppliers=1, compliance_result="non_compliant",
         boq_voltage="415V", quote_voltage="240V",
+        org_id=v2_buyer_client.buyer_org_id,
     )
     project_id = str(s["project"].id)
-    r = client.get(f"/projects/{project_id}/riskgraph")
+    r = v2_buyer_client.get(f"/projects/{project_id}/riskgraph")
     assert r.status_code == 200
     body = r.json()
     one = body["suppliers"][0]
@@ -475,10 +490,10 @@ def test_riskgraph_ineligible_carries_evidence_refs(client, db_session):
 # ============================================================================
 
 
-def test_decisiontrace_weights_are_the_documented_split(client, db_session):
-    s = _build_scenario(db_session, num_suppliers=2)
+def test_decisiontrace_weights_are_the_documented_split(v2_buyer_client, db_session):
+    s = _build_scenario(db_session, num_suppliers=2, org_id=v2_buyer_client.buyer_org_id)
     project_id = str(s["project"].id)
-    r = client.get(f"/projects/{project_id}/decisions/scores")
+    r = v2_buyer_client.get(f"/projects/{project_id}/decisions/scores")
     assert r.status_code == 200, r.text
     body = r.json()
     w = body["weights"]
@@ -496,12 +511,13 @@ def test_decisiontrace_weights_are_the_documented_split(client, db_session):
         assert _as_decimal(sup["weighted_score"]) == Decimal("100.00")
 
 
-def test_decisiontrace_cross_supplier_currency_mismatch_is_uncomputable(client, db_session):
+def test_decisiontrace_cross_supplier_currency_mismatch_is_uncomputable(v2_buyer_client, db_session):
     s = _build_scenario(
         db_session, num_suppliers=2, currencies=["USD", "EUR"],
+        org_id=v2_buyer_client.buyer_org_id,
     )
     project_id = str(s["project"].id)
-    r = client.get(f"/projects/{project_id}/decisions/scores")
+    r = v2_buyer_client.get(f"/projects/{project_id}/decisions/scores")
     assert r.status_code == 200
     body = r.json()
     assert body["cost_basis"] == "uncomputable"
@@ -512,12 +528,13 @@ def test_decisiontrace_cross_supplier_currency_mismatch_is_uncomputable(client, 
         assert sup["weighted_score"] is None
 
 
-def test_decisiontrace_missing_lead_time_makes_weighted_none(client, db_session):
+def test_decisiontrace_missing_lead_time_makes_weighted_none(v2_buyer_client, db_session):
     s = _build_scenario(
         db_session, num_suppliers=2, lead_weeks=[4, None],
+        org_id=v2_buyer_client.buyer_org_id,
     )
     project_id = str(s["project"].id)
-    r = client.get(f"/projects/{project_id}/decisions/scores")
+    r = v2_buyer_client.get(f"/projects/{project_id}/decisions/scores")
     assert r.status_code == 200
     body = r.json()
     bad = [sup for sup in body["suppliers"] if sup["delivery"]["value"] is None]

@@ -19,7 +19,7 @@ import {
   type ProjectStatus,
   type ProjectUpdate,
 } from "@/lib/api";
-import { formatDateTime, projectStatusToKind, shortId } from "@/lib/format";
+import { formatDateTime, humanize, projectStatusToKind, shortId } from "@/lib/format";
 
 const STATUS_OPTIONS: ProjectStatus[] = ["draft", "in_review", "approved", "archived"];
 
@@ -70,6 +70,18 @@ export default function Projects() {
   }
 
   const projects = data ?? [];
+  const [q, setQ] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ProjectStatus | "">("");
+  const [sort, setSort] = useState<"updated" | "created" | "name">("updated");
+  const needle = q.trim().toLowerCase();
+  const shown = projects
+    .filter((p) => !statusFilter || p.status === statusFilter)
+    .filter((p) => !needle || p.name.toLowerCase().includes(needle) || p.id.startsWith(needle) ||
+      (p.description ?? "").toLowerCase().includes(needle))
+    .sort((a, b) => sort === "name" ? a.name.localeCompare(b.name)
+      : sort === "created" ? b.created_at.localeCompare(a.created_at)
+      : b.updated_at.localeCompare(a.updated_at));
+  const countByStatus = (s: ProjectStatus) => projects.filter((p) => p.status === s).length;
 
   return (
     <div className="space-y-6">
@@ -84,8 +96,50 @@ export default function Projects() {
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <Panel>
-          <PanelHeader label="PROJECT LIST" meta={isFetching ? "SYNCING" : undefined} />
+          <PanelHeader label="PROJECT LIST" meta={isFetching ? "SYNCING" : `${shown.length} of ${projects.length}`} />
           <PanelBody className="p-0">
+            {projects.length > 0 && (
+              <div className="flex flex-wrap items-end gap-3 border-b border-[var(--rule)] px-5 py-3">
+                <label className="flex min-w-[200px] flex-1 flex-col gap-1 text-[12px] text-[var(--ink-600)]">
+                  Search
+                  <input
+                    type="search"
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                    placeholder="Name, description or ID"
+                    className={fieldClass}
+                    data-testid="projects-search"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[12px] text-[var(--ink-600)]">
+                  Sort by
+                  <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} className={fieldClass} data-testid="projects-sort">
+                    <option value="updated">Last updated</option>
+                    <option value="created">Newest first</option>
+                    <option value="name">Name A–Z</option>
+                  </select>
+                </label>
+                <div className="flex w-full flex-wrap gap-1.5" role="group" aria-label="Filter by status">
+                  {(["", ...STATUS_OPTIONS] as const).map((s) => (
+                    <button
+                      key={s || "all"}
+                      type="button"
+                      aria-pressed={statusFilter === s}
+                      onClick={() => setStatusFilter(s)}
+                      data-testid={`projects-filter-${s || "all"}`}
+                      className={
+                        "rounded-[2px] border px-2.5 py-1 text-[12px] " +
+                        (statusFilter === s
+                          ? "border-[var(--ink-900)] bg-[var(--ink-900)] text-[var(--surface-panel)]"
+                          : "border-[var(--rule)] text-[var(--ink-600)] hover:bg-[var(--surface-sunk)]")
+                      }
+                    >
+                      {s ? humanize(s) : "All"} <span className="font-mono tabular-nums">{s ? countByStatus(s) : projects.length}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {isLoading ? (
               <p className="px-5 py-10 text-sm text-[var(--ink-600)]">Loading projects…</p>
             ) : isError ? (
@@ -102,13 +156,20 @@ export default function Projects() {
                 />
               </div>
             ) : (
-              <ProjectTable projects={projects} />
+              shown.length === 0 ? (
+                <p className="px-5 py-8 text-[13px] text-[var(--ink-600)]" data-testid="projects-no-match">
+                  No project matches these filters.{" "}
+                  <button type="button" className="underline underline-offset-4" onClick={() => { setQ(""); setStatusFilter(""); }}>
+                    Clear filters
+                  </button>
+                </p>
+              ) : <ProjectTable projects={shown} />
             )}
             <RowActionFeedback />
           </PanelBody>
         </Panel>
 
-        <Panel>
+        <Panel id="create" className="scroll-mt-6 self-start">
           <PanelHeader label="CREATE PROJECT" />
           <PanelBody>
             <form onSubmit={handleSubmit} className="space-y-4" noValidate>
@@ -213,7 +274,7 @@ function ProjectTable({ projects }: { projects: Project[] }) {
             <Th className="w-[12%]">ID</Th>
             <Th>NAME</Th>
             <Th className="w-[13%]">STATUS</Th>
-            <Th className="w-[20%] text-right">CREATED</Th>
+            <Th className="w-[18%] text-right">UPDATED</Th>
             <Th className="w-[15%] text-right">ACTION</Th>
           </tr>
         </thead>
@@ -225,7 +286,7 @@ function ProjectTable({ projects }: { projects: Project[] }) {
               className="border-b border-[var(--rule)] last:border-b-0 hover:bg-[var(--surface-sunk)]"
             >
               <Td className="font-mono text-[12px] text-[var(--ink-600)] tabular-nums">
-                {shortId(p.id)}
+                {p.display_id ?? shortId(p.id)}
               </Td>
               <Td>
                 <Link
@@ -244,7 +305,8 @@ function ProjectTable({ projects }: { projects: Project[] }) {
                 <StatusPill kind={projectStatusToKind(p.status)}>{p.status}</StatusPill>
               </Td>
               <Td className="text-right font-mono text-[12px] tabular-nums text-[var(--ink-600)]">
-                {formatDateTime(p.created_at)}
+                {formatDateTime(p.updated_at)}
+                <div className="text-[11px] text-[var(--ink-400)]">created {formatDateTime(p.created_at)}</div>
               </Td>
               <Td className="text-right">
                 <div className="inline-flex items-center gap-2">

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
@@ -186,6 +186,18 @@ function ReviewProjectPanels({
   const [gateDetail, setGateDetail] = useState<Record<string, unknown> | null>(null);
   const [lastSubmit, setLastSubmit] = useState<ReviewCreateResponse | null>(null);
 
+  // Guide the buyer: default the decision to the supplier's eligibility so a
+  // pending/ineligible supplier never silently starts on (and submits)
+  // "approved" into the backend gate. Re-runs only when the selected supplier,
+  // or its eligibility, changes — it never overrides a later manual choice on
+  // the same supplier. The backend gate stays the authority on approval.
+  const eligibilityStatus = supplier?.eligibility.status;
+  useEffect(() => {
+    if (!eligibilityStatus) return;
+    setDecision(eligibilityStatus === "eligible" ? "approved" : "needs_more_info");
+  }, [supplierId, eligibilityStatus]);
+  const approvalBlocked = decision === "approved" && !!eligibilityStatus && eligibilityStatus !== "eligible";
+
   function persistReviewer(v: string) {
     setReviewer(v);
     try {
@@ -337,6 +349,18 @@ function ReviewProjectPanels({
                   </select>
                 </Field>
               </div>
+              {approvalBlocked && (
+                <p
+                  data-testid="approval-eligibility-warning"
+                  className="border-l-2 border-[var(--flag-risk)] bg-[var(--surface-sunk)] px-3 py-2 text-[12px] text-[var(--ink-700)]"
+                >
+                  This supplier is <span className="font-mono">{eligibilityStatus}</span>. Approval is
+                  blocked until it is eligible and the server will reject it. Record{" "}
+                  <span className="font-mono">rejected</span> or{" "}
+                  <span className="font-mono">needs_more_info</span>, or resolve the eligibility
+                  reasons shown above first.
+                </p>
+              )}
               <Field label="RATIONALE" htmlFor="rev-rationale">
                 <textarea
                   id="rev-rationale"

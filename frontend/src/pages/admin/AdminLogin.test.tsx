@@ -23,7 +23,7 @@ function jsonResponse(status: number, body: unknown): Response {
  */
 type Script = Record<string, (init?: RequestInit) => Response | Promise<Response>>;
 
-function wireFetch(script: Script): ReturnType<typeof vi.spyOn> {
+function wireFetch(script: Script) {
   return vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const url = typeof input === "string" ? input : (input as URL).toString();
     const method = (init?.method ?? "GET").toUpperCase();

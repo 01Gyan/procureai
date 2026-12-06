@@ -132,16 +132,19 @@ def test_http_build_scope_parsing_handles_comma_and_whitespace(monkeypatch):
     assert set(srv.settings.auth.required_scopes) == {"a", "b", "c"}
 
 
-# ---- 3. Five-tool parity ---------------------------------------------------
+# ---- 3. Eleven-tool parity ---------------------------------------------------
 
 
+# Five original tools + six T20–T29 specialists (all tenant-gated per call).
 _SLICE5_NAMES = {
     "riskgraph.get", "decisions.scores", "compliance.checks.list",
     "bidlevel.get", "anomaly.flags.list",
+    "leadtime.predict", "schedule.risk.assess", "speccheck.semantic.evaluate",
+    "matching.rerank", "alternatives.find", "supplier.prequalify",
 }
 
 
-def test_both_transports_expose_identical_five_tools(monkeypatch):
+def test_both_transports_expose_identical_eleven_tools(monkeypatch):
     monkeypatch.setattr(_srv_mod, "get_settings", lambda: _settings())
     stdio = asyncio.run(build_server().list_tools())
     http = asyncio.run(build_server(with_http_auth=True).list_tools())
@@ -204,7 +207,7 @@ def test_stdio_entrypoint_main_still_callable():
     assert callable(stdio_main)
 
 
-def test_stdio_build_lists_all_five_tools():
+def test_stdio_build_lists_all_eleven_tools():
     names = {t.name for t in asyncio.run(build_server().list_tools())}
     assert names == _SLICE5_NAMES
 

@@ -30,10 +30,8 @@ from app.services.speccheck import run_speccheck
 router = APIRouter(tags=["speccheck"])
 
 
-@router.post(
-    "/projects/{project_id}/speccheck/run",
-    response_model=SpecCheckResult,
-)
+# POST /projects/{id}/speccheck/run — moved to
+# app/api/write_v2.py::run_project_speccheck_v2 (06E).
 def run_project_speccheck(
     project_id: uuid.UUID,
     payload: SpecCheckInput | None = None,
@@ -73,10 +71,8 @@ def run_project_speccheck(
     )
 
 
-@router.get(
-    "/projects/{project_id}/compliance-checks",
-    response_model=ComplianceCheckListResult,
-)
+# GET /projects/{id}/compliance-checks — moved to
+# app/api/read_v2.py::list_project_checks_v2 (Phase 3.6e-06D).
 def list_project_checks(
     project_id: uuid.UUID, db: Session = Depends(get_db),
 ) -> ComplianceCheckListResult:
@@ -98,10 +94,8 @@ def list_project_checks(
     )
 
 
-@router.post(
-    "/compliance-checks/{check_id}/override",
-    response_model=ComplianceOverrideResponse,
-)
+# POST /compliance-checks/{id}/override — moved to
+# app/api/write_v2.py::override_compliance_check_v2 (06E).
 def override_compliance_check(
     check_id: uuid.UUID,
     payload: ComplianceOverrideCreate,

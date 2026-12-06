@@ -146,14 +146,132 @@ def test_parse_boq_xlsx_unknown_extension_raises(tmp_path):
 
 
 def test_parse_boq_xlsx_missing_required_headers_returns_empty_with_warning(tmp_path):
+    # A truly required header (Units) is missing — the sheet still cannot be
+    # interpreted as a BOQ. `Estimated Rate` is NOT in this list (buyer BOQs
+    # legitimately omit it); the test covers one of the remaining required
+    # columns instead.
     rows = [
-        ["Sl. No.", "Item Description", "Quantity", "Units"],  # no Estimated Rate
-        [1, "Something", 10, "Nos"],
+        ["Sl. No.", "Item Description", "Quantity"],  # no Units
+        [1, "Something", 10],
     ]
     path = _write_xlsx(tmp_path / "noheader.xlsx", {"BoQ1": rows})
     r = parse_boq_excel(path, original_filename="noheader.xlsx")
     assert r.items == []
-    assert any("missing_header_columns" in w and "estimated_rate" in w for w in r.doc_warnings)
+    assert any("missing_header_columns" in w and "unit" in w for w in r.doc_warnings)
+
+
+# ---- Buyer BOQ (no Estimated Rate column) ---------------------------------
+
+
+def test_pick_boq_sheet_matches_buyer_boq_name(tmp_path):
+    """Sheets whose name CONTAINS 'boq' (e.g. 'Buyer_BOQ', 'Final BOQ') are
+    picked as the BOQ sheet, not just names starting with 'boq'."""
+    rows = [
+        ["Sl. No.", "Item Description", "Quantity", "Units"],
+        [1, "Surgical masks N95", 2000, "Nos"],
+        [2, "Medical gloves", 500, "Boxes"],
+        [3, "Pulse oximeter",  50,   "Nos"],
+    ]
+    path = _write_xlsx(tmp_path / "buyer.xlsx", {"Buyer_BOQ": rows, "Notes": [["anything"]]})
+    r = parse_boq_excel(path, original_filename="buyer.xlsx")
+    assert [i.description for i in r.items] == [
+        "Surgical masks N95", "Medical gloves", "Pulse oximeter",
+    ]
+
+
+def test_parse_boq_xlsx_buyer_boq_without_estimated_rate_emits_items_with_warning(tmp_path):
+    """Buyer BOQs have no 'Estimated Rate' column. All three valid data rows
+    are emitted; each row carries a `missing_estimated_rate` warning; the
+    source_ref's estimated_rate field is null."""
+    rows = [
+        ["Sl. No.", "Item Description", "Quantity", "Units"],
+        [1, "Surgical masks N95", 2000, "Nos"],
+        [2, "Medical gloves", 500, "Boxes"],
+        [3, "Pulse oximeter",  50,   "Nos"],
+    ]
+    path = _write_xlsx(tmp_path / "buyer.xlsx", {"Buyer_BOQ": rows})
+    r = parse_boq_excel(path, original_filename="buyer.xlsx")
+    assert len(r.items) == 3
+    for item in r.items:
+        assert "missing_estimated_rate" in (item.warnings or [])
+        assert item.source_ref["estimated_rate"] is None
+    # Row-identity gates still work: description and quantity survive.
+    assert [i.quantity for i in r.items] == [Decimal("2000"), Decimal("500"), Decimal("50")]
+    assert [i.unit for i in r.items] == ["Nos", "Boxes", "Nos"]
+
+
+def test_parse_boq_xlsx_buyer_boq_with_underscore_headers(tmp_path):
+    """Regression: the live `Buyer_BOQ` workbook uses underscore-separated
+    headers (Item_No, Item_Description, Required_Quantity, Unit) plus a
+    cloud of unrelated columns (Tender_ID, Department, Source_URL, …).
+    All three data rows must parse; none of the unrelated columns may be
+    treated as sl / desc / qty / unit / code. Expected qty: 6, 6, 12."""
+    headers = [
+        "Tender_ID", "Tender_Reference", "Buyer_Organization", "Department",
+        "Item_No", "Item_Description", "Technical_Specification",
+        "Unit", "Required_Quantity", "Delivery_Location",
+        "Source_Amendment", "Source_URL", "Data_Status", "Notes",
+    ]
+    rows = [
+        headers,
+        ["T-1", "REF-1", "AIIMS Delhi", "Nephrology",
+         1, "Hemodialysis consumables kit", "Sterile · single-use",
+         "Nos", 6, "Block A",
+         "Amendment 1", "https://example.gov.in/notice1", "verified", ""],
+        ["T-1", "REF-1", "AIIMS Delhi", "Nephrology",
+         2, "Dialysis tubing set",         "ISO class, biocompatible",
+         "Nos", 6, "Block A",
+         "Amendment 1", "https://example.gov.in/notice2", "verified", ""],
+        ["T-1", "REF-1", "AIIMS Delhi", "Nephrology",
+         3, "Dialyser filters (high-flux)", "Capillary, polysulfone",
+         "Nos", 12, "Block A",
+         "Amendment 1", "https://example.gov.in/notice3", "verified", ""],
+    ]
+    path = _write_xlsx(tmp_path / "live.xlsx", {"Buyer_BOQ": rows})
+    r = parse_boq_excel(path, original_filename="live.xlsx")
+
+    expected_descs = [
+        "Hemodialysis consumables kit",
+        "Dialysis tubing set",
+        "Dialyser filters (high-flux)",
+    ]
+    assert [i.description for i in r.items] == expected_descs
+    assert [i.quantity for i in r.items] == [Decimal("6"), Decimal("6"), Decimal("12")]
+    assert [i.unit for i in r.items] == ["Nos", "Nos", "Nos"]
+    # None of Department / Tender_ID / Source_URL is permitted to become an
+    # item code — the alias table has no entry that would match them, and
+    # the Buyer_BOQ workbook has no Item Code column.
+    assert all(i.item_code is None for i in r.items)
+    # Buyer BOQ: no Estimated Rate column, so every row carries the warning
+    # and source_ref.estimated_rate is null.
+    for i in r.items:
+        assert "missing_estimated_rate" in (i.warnings or [])
+        assert i.source_ref["estimated_rate"] is None
+
+
+def test_norm_header_treats_underscore_as_whitespace():
+    """Underscore-separated headers must normalise to the same tokens as
+    space-separated labels, otherwise live exports that use `Item_No` /
+    `Required_Quantity` fail header detection."""
+    assert _norm_header("Item_No") == "item no"
+    assert _norm_header("Item_Description") == "item description"
+    assert _norm_header("Required_Quantity") == "required quantity"
+    assert _norm_header("Unit") == "unit"
+
+
+def test_parse_boq_xlsx_accepts_numeric_string_sl_no(tmp_path):
+    """Workbooks that text-format the Sl.No. column (so cells read '1', '2',
+    '3') must still parse. Letters-only strings must still be rejected."""
+    rows = [
+        ["Sl. No.", "Item Description", "Quantity", "Units"],
+        ["1", "Masks",   100, "Nos"],
+        ["2", "Gloves",  200, "Boxes"],
+        ["3", "Monitor",   5, "Nos"],
+        ["x", "Garbage",  10, "Nos"],   # not numeric → must be skipped
+    ]
+    path = _write_xlsx(tmp_path / "textsl.xlsx", {"Buyer_BOQ": rows})
+    r = parse_boq_excel(path, original_filename="textsl.xlsx")
+    assert [i.description for i in r.items] == ["Masks", "Gloves", "Monitor"]
 
 
 def test_parse_boq_xlsx_no_boq_sheet_detected(tmp_path):
@@ -234,7 +352,7 @@ def test_golden_demo_xls_extracts_exactly_48_priced_rows():
 @pytest.mark.skipif(not _GOLDEN_XLS.exists(),
                     reason=".xls fixture not present (gitignored real tender)")
 def test_http_upload_extract_parse_golden_demo_xls_persists_48_items(
-    client, db_session, storage_root,
+    client, v2_buyer_client, db_session, storage_root,
 ):
     """End-to-end over the real HTTP surface: POST /documents, /extract,
     /parse-items; then read BoqItem rows directly from the test DB session
@@ -246,13 +364,13 @@ def test_http_upload_extract_parse_golden_demo_xls_persists_48_items(
     from app.models.document import Document, DocumentParseStatus, DocumentType
 
     # Scratch project
-    proj = client.post("/projects", json={"name": "golden-xls-e2e"})
+    proj = v2_buyer_client.post("/projects", json={"name": "golden-xls-e2e"})
     assert proj.status_code == 201
     pid = proj.json()["id"]
 
     # Upload the real .xls via multipart/form-data — the test's storage_root
     # fixture intercepts the write so the real file is not modified.
-    upload = client.post(
+    upload = v2_buyer_client.post(
         "/documents",
         data={"project_id": pid, "type": "boq"},
         files={"file": ("BOQ_golden.xls",
@@ -267,7 +385,7 @@ def test_http_upload_extract_parse_golden_demo_xls_persists_48_items(
 
     # /extract — Excel branch: parse_status flips to 'parsed' via the metadata
     # extractor; page_count + chars_extracted stay null.
-    ex = client.post(f"/documents/{doc['id']}/extract")
+    ex = v2_buyer_client.post(f"/documents/{doc['id']}/extract")
     assert ex.status_code == 200, ex.text
     ex_body = ex.json()
     assert ex_body["parse_status"] == "parsed"
@@ -275,7 +393,7 @@ def test_http_upload_extract_parse_golden_demo_xls_persists_48_items(
     assert ex_body["chars_extracted"] is None
 
     # /parse-items — Excel BOQ branch: expect exactly 48 persisted items.
-    parse = client.post(f"/documents/{doc['id']}/parse-items")
+    parse = v2_buyer_client.post(f"/documents/{doc['id']}/parse-items")
     assert parse.status_code == 200, parse.text
     parse_body = parse.json()
     assert parse_body["document_type"] == "boq"
@@ -308,7 +426,7 @@ def test_http_upload_extract_parse_golden_demo_xls_persists_48_items(
 
     # Idempotence: a second /parse-items call must still result in exactly 48
     # rows for this document (no duplicates).
-    parse2 = client.post(f"/documents/{doc['id']}/parse-items")
+    parse2 = v2_buyer_client.post(f"/documents/{doc['id']}/parse-items")
     assert parse2.status_code == 200, parse2.text
     assert parse2.json()["items_count"] == 48
     rows2 = db_session.scalars(
@@ -319,16 +437,16 @@ def test_http_upload_extract_parse_golden_demo_xls_persists_48_items(
 
 @pytest.mark.skipif(not _GOLDEN_XLS.exists(),
                     reason=".xls fixture not present (gitignored real tender)")
-def test_http_parse_items_excel_doc_requires_parsed_status(client):
+def test_http_parse_items_excel_doc_requires_parsed_status(client, v2_buyer_client):
     """/parse-items without a prior /extract returns 409 — the existing
     pre-condition must still apply to Excel documents."""
-    proj = client.post("/projects", json={"name": "golden-xls-409"})
+    proj = v2_buyer_client.post("/projects", json={"name": "golden-xls-409"})
     pid = proj.json()["id"]
-    up = client.post(
+    up = v2_buyer_client.post(
         "/documents",
         data={"project_id": pid, "type": "boq"},
         files={"file": ("BOQ_golden.xls", _GOLDEN_XLS.read_bytes(),
                         "application/vnd.ms-excel")},
     )
-    resp = client.post(f"/documents/{up.json()['id']}/parse-items")
+    resp = v2_buyer_client.post(f"/documents/{up.json()['id']}/parse-items")
     assert resp.status_code == 409

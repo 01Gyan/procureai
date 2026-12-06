@@ -20,18 +20,18 @@ DATASET_PDF_DIR = (
 )
 
 
-def _create_project(client, name: str = "Extract test") -> dict:
-    resp = client.post("/projects", json={"name": name})
+def _create_project(v2_buyer_client, name: str = "Extract test") -> dict:
+    resp = v2_buyer_client.post("/projects", json={"name": name})
     assert resp.status_code == 201, resp.text
     return resp.json()
 
 
-def _upload_pdf(client, project_id: str, filename: str, doc_type: str) -> str:
+def _upload_pdf(v2_buyer_client, project_id: str, filename: str, doc_type: str) -> str:
     pdf_bytes = (DATASET_PDF_DIR / filename).read_bytes()
     assert pdf_bytes, f"synthetic PDF {filename} is empty — dataset missing?"
     files = {"file": (filename, pdf_bytes, "application/pdf")}
     data = {"project_id": project_id, "type": doc_type}
-    resp = client.post("/documents", data=data, files=files)
+    resp = v2_buyer_client.post("/documents", data=data, files=files)
     assert resp.status_code == 201, resp.text
     return resp.json()["id"]
 
@@ -45,12 +45,12 @@ def _full_text(doc: Document) -> str:
 
 
 def test_extract_volteq_quotation_preserves_supplier_price_and_exclusion(
-    client, db_session,
+    client, v2_buyer_client, db_session,
 ):
-    proj = _create_project(client, name="Volteq extract")
-    doc_id = _upload_pdf(client, proj["id"], "quotation_volteq.pdf", "quotation")
+    proj = _create_project(v2_buyer_client, name="Volteq extract")
+    doc_id = _upload_pdf(v2_buyer_client, proj["id"], "quotation_volteq.pdf", "quotation")
 
-    resp = client.post(f"/documents/{doc_id}/extract")
+    resp = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["parse_status"] == "parsed"
@@ -74,15 +74,15 @@ def test_extract_volteq_quotation_preserves_supplier_price_and_exclusion(
 
 
 def test_extract_meridian_led_datasheet_preserves_missing_spec_note(
-    client, db_session,
+    client, v2_buyer_client, db_session,
 ):
-    proj = _create_project(client, name="LED datasheet extract")
+    proj = _create_project(v2_buyer_client, name="LED datasheet extract")
     doc_id = _upload_pdf(
-        client, proj["id"],
+        v2_buyer_client, proj["id"],
         "datasheet_led_highbay_150w_meridian.pdf", "datasheet",
     )
 
-    resp = client.post(f"/documents/{doc_id}/extract")
+    resp = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert resp.status_code == 200, resp.text
     assert resp.json()["parse_status"] == "parsed"
 
@@ -93,15 +93,15 @@ def test_extract_meridian_led_datasheet_preserves_missing_spec_note(
 
 
 def test_extract_meridian_capacitor_datasheet_preserves_deviation(
-    client, db_session,
+    client, v2_buyer_client, db_session,
 ):
-    proj = _create_project(client, name="Capacitor datasheet extract")
+    proj = _create_project(v2_buyer_client, name="Capacitor datasheet extract")
     doc_id = _upload_pdf(
-        client, proj["id"],
+        v2_buyer_client, proj["id"],
         "datasheet_capacitor_bank_100kvar_meridian.pdf", "datasheet",
     )
 
-    resp = client.post(f"/documents/{doc_id}/extract")
+    resp = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert resp.status_code == 200, resp.text
     assert resp.json()["parse_status"] == "parsed"
 
@@ -113,23 +113,23 @@ def test_extract_meridian_capacitor_datasheet_preserves_deviation(
 # ---- Failure paths — must mark the row 'failed', not crash ---------------------
 
 
-def test_extract_document_not_found_returns_404(client):
-    resp = client.post(f"/documents/{uuid.uuid4()}/extract")
+def test_extract_document_not_found_returns_404(client, v2_buyer_client):
+    resp = v2_buyer_client.post(f"/documents/{uuid.uuid4()}/extract")
     assert resp.status_code == 404
 
 
-def test_extract_unsupported_extension_marks_failed(client, db_session):
-    proj = _create_project(client, name="Unsupported ext")
+def test_extract_unsupported_extension_marks_failed(client, v2_buyer_client,db_session):
+    proj = _create_project(v2_buyer_client, name="Unsupported ext")
     # Legacy .doc (OLE2) is in the storage allowlist but python-docx cannot
     # read it; extract must refuse with an explicit Save-As-DOCX reason so
     # the operator knows what to do.
     files = {"file": ("legacy.doc", b"\xd0\xcf\x11\xe0 fake ole2", "application/msword")}
     data = {"project_id": proj["id"], "type": "boq"}
-    up = client.post("/documents", data=data, files=files)
+    up = v2_buyer_client.post("/documents", data=data, files=files)
     assert up.status_code == 201
 
     doc_id = up.json()["id"]
-    resp = client.post(f"/documents/{doc_id}/extract")
+    resp = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["parse_status"] == "failed"
@@ -140,15 +140,15 @@ def test_extract_unsupported_extension_marks_failed(client, db_session):
     assert doc.extracted and "error" in doc.extracted
 
 
-def test_extract_corrupt_pdf_marks_failed(client, db_session):
-    proj = _create_project(client, name="Corrupt PDF")
+def test_extract_corrupt_pdf_marks_failed(client, v2_buyer_client,db_session):
+    proj = _create_project(v2_buyer_client, name="Corrupt PDF")
     files = {"file": ("fake.pdf", b"not a real PDF " * 50, "application/pdf")}
     data = {"project_id": proj["id"], "type": "quotation"}
-    up = client.post("/documents", data=data, files=files)
+    up = v2_buyer_client.post("/documents", data=data, files=files)
     assert up.status_code == 201
 
     doc_id = up.json()["id"]
-    resp = client.post(f"/documents/{doc_id}/extract")
+    resp = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["parse_status"] == "failed"
@@ -162,14 +162,14 @@ def test_extract_corrupt_pdf_marks_failed(client, db_session):
 # ---- Invariants ---------------------------------------------------------------
 
 
-def test_extract_preserves_original_file_bytes(client, db_session, storage_root):
-    proj = _create_project(client, name="Preserve bytes")
-    doc_id = _upload_pdf(client, proj["id"], "quotation_volteq.pdf", "quotation")
+def test_extract_preserves_original_file_bytes(client, v2_buyer_client,db_session, storage_root):
+    proj = _create_project(v2_buyer_client, name="Preserve bytes")
+    doc_id = _upload_pdf(v2_buyer_client, proj["id"], "quotation_volteq.pdf", "quotation")
 
     doc = db_session.get(Document, uuid.UUID(doc_id))
     on_disk_before = (storage_root / doc.storage_ref).read_bytes()
 
-    resp = client.post(f"/documents/{doc_id}/extract")
+    resp = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert resp.status_code == 200
     assert resp.json()["parse_status"] == "parsed"
 
@@ -207,16 +207,16 @@ def _make_image_only_pdf_bytes() -> bytes:
     return buf
 
 
-def test_extract_blank_pdf_marks_failed(client, db_session):
+def test_extract_blank_pdf_marks_failed(client, v2_buyer_client,db_session):
     """A PDF whose page(s) carry no text → graceful 'no_text_layer' failure."""
-    proj = _create_project(client, name="Blank PDF")
+    proj = _create_project(v2_buyer_client, name="Blank PDF")
     files = {"file": ("blank.pdf", _make_empty_pdf_bytes(), "application/pdf")}
     data = {"project_id": proj["id"], "type": "quotation"}
-    up = client.post("/documents", data=data, files=files)
+    up = v2_buyer_client.post("/documents", data=data, files=files)
     assert up.status_code == 201, up.text
 
     doc_id = up.json()["id"]
-    resp = client.post(f"/documents/{doc_id}/extract")
+    resp = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["parse_status"] == "failed"
@@ -227,15 +227,15 @@ def test_extract_blank_pdf_marks_failed(client, db_session):
     assert doc.extracted and "error" in doc.extracted
 
 
-def test_extract_image_only_pdf_marks_failed(client, db_session):
-    proj = _create_project(client, name="Image-only PDF")
+def test_extract_image_only_pdf_marks_failed(client, v2_buyer_client,db_session):
+    proj = _create_project(v2_buyer_client, name="Image-only PDF")
     files = {"file": ("image-only.pdf", _make_image_only_pdf_bytes(), "application/pdf")}
     data = {"project_id": proj["id"], "type": "datasheet"}
-    up = client.post("/documents", data=data, files=files)
+    up = v2_buyer_client.post("/documents", data=data, files=files)
     assert up.status_code == 201, up.text
 
     doc_id = up.json()["id"]
-    resp = client.post(f"/documents/{doc_id}/extract")
+    resp = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["parse_status"] == "failed"
@@ -243,18 +243,18 @@ def test_extract_image_only_pdf_marks_failed(client, db_session):
     assert body["extraction_error"] == "no_text_layer"
 
 
-def test_upload_is_pending_then_extract_transitions_to_parsed(client, db_session):
+def test_upload_is_pending_then_extract_transitions_to_parsed(client, v2_buyer_client,db_session):
     """Explicit pending → parsed transition check per the verification brief."""
-    proj = _create_project(client, name="Transition test")
+    proj = _create_project(v2_buyer_client, name="Transition test")
 
     # 1. Upload — status must be pending.
-    doc_id = _upload_pdf(client, proj["id"], "quotation_meridian.pdf", "quotation")
+    doc_id = _upload_pdf(v2_buyer_client, proj["id"], "quotation_meridian.pdf", "quotation")
     doc = db_session.get(Document, uuid.UUID(doc_id))
     assert doc.parse_status == "pending"
     assert doc.extracted is None
 
     # 2. Extract — status must become parsed.
-    resp = client.post(f"/documents/{doc_id}/extract")
+    resp = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert resp.status_code == 200, resp.text
     assert resp.json()["parse_status"] == "parsed"
 

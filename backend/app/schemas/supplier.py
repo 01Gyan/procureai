@@ -15,6 +15,7 @@ class SupplierRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    display_id: str | None = None
     name: str
     contact: str | None
     created_at: datetime

@@ -367,6 +367,41 @@ describe("<ProjectDetail /> SpecCheck", () => {
     expect(within(r).getByTestId("override-banner")).toHaveTextContent(/AUTO:\s*non_compliant/);
   });
 
+  it("surfaces unseeded-BOQ warnings on the status line when SpecCheck returns zero rows", async () => {
+    installFetch((url, init) => {
+      if (url.endsWith(`/projects/${PROJECT_ID}/compliance-checks`)) {
+        return jsonResponse(200, { project_id: PROJECT_ID, checks: [], disclaimer: "d" });
+      }
+      if (url.endsWith(`/projects/${PROJECT_ID}/speccheck/run`) && init?.method === "POST") {
+        return jsonResponse(200, {
+          project_id: PROJECT_ID,
+          mode: "confirmed",
+          rows_created: 0,
+          rows_updated: 0,
+          rows_preserved_reviewed: 0,
+          counts_by_result: { compliant: 0, non_compliant: 0, unknown: 0 },
+          warnings: [
+            "no_requirements_for_boq_line:1",
+            "no_requirements_for_boq_line:2",
+          ],
+          disclaimer: "d",
+        });
+      }
+      return defaultHandler([])(url, init);
+    });
+    mount();
+    // Empty-state renders first; click Run SpecCheck.
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /run speccheck/i }));
+    // The aggregated warning text must appear on the status line, naming the
+    // specific BOQ lines and pointing at the attribute-seed step.
+    expect(
+      await screen.findByText(
+        /BOQ lines 1, 2 have no seeded requirements — upload the attribute-seed files/i,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("surfaces a backend error on the compliance-checks endpoint", async () => {
     installFetch((url) => {
       if (url.endsWith(`/projects/${PROJECT_ID}/compliance-checks`))

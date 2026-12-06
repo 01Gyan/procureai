@@ -1,0 +1,10 @@
+{
+  "synthetic": false,
+  "label": "Medical Equipment Procurement FY 2024-25 — BOQ attribute requirements",
+  "notes": "One entry per BOQ line in the project. 'attributes' states the BUYER'S required value per attribute; 'mandatory' lists the attribute names that disqualify a supplier at decision time (hard eligibility gates). Every entry below has an EMPTY attributes block on purpose — no buyer-requirement document was provided, so there is no authoritative source for required values. Nothing is invented here: buyer-required values are never derived from supplier quotations. The buyer MUST add the required attributes (and mark the mandatory ones) from their internal purchase-requisition or tender technical specification before SpecCheck can evaluate anything. Until then, SpecCheck will correctly emit 'no_requirements_for_boq_line:<n>' per line and write zero ComplianceCheck rows — the UI surfaces this on the status line after a run.",
+  "entries": [
+    {"boq_line_no": 1, "attributes": {}, "mandatory": []},
+    {"boq_line_no": 2, "attributes": {}, "mandatory": []},
+    {"boq_line_no": 3, "attributes": {}, "mandatory": []}
+  ]
+}

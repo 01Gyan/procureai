@@ -12,23 +12,11 @@ from app.schemas.supplier import SupplierCreate, SupplierRead
 router = APIRouter(prefix="/suppliers", tags=["suppliers"])
 
 
-@router.post("", response_model=SupplierRead, status_code=status.HTTP_201_CREATED)
-def create_supplier(payload: SupplierCreate, db: Session = Depends(get_db)) -> Supplier:
-    supplier = Supplier(name=payload.name, contact=payload.contact)
-    db.add(supplier)
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Supplier with name '{payload.name}' already exists.",
-        )
-    db.refresh(supplier)
-    return supplier
+# POST /suppliers — moved to app/api/write_v2.py::create_supplier_v2 as part
+# of Phase 3.6e Step 4. The V2 replacement stamps organization_id from the
+# authenticated buyer TenantContext (A8 buyer-owned vendor master design).
 
 
-@router.get("", response_model=list[SupplierRead])
-def list_suppliers(db: Session = Depends(get_db)) -> list[Supplier]:
-    """All suppliers in the database, alphabetical by name."""
-    return list(db.scalars(select(Supplier).order_by(Supplier.name)).all())
+# GET /suppliers — moved to app/api/read_v2.py::list_suppliers_v2 (Phase
+# 3.6e-06C). The V2 replacement filters by the authenticated buyer
+# tenant's organization_id (A8 buyer-owned vendor master).

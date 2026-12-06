@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 
 import { Panel, PanelBody, PanelHeader } from "@/components/ui/panel";
-import { documentContentUrl } from "@/lib/api";
+import { documentContentUrl, locateEvidence, type EvidenceLocation } from "@/lib/api";
 
 export interface EvidenceViewerTarget {
   projectId: string;
@@ -13,7 +13,18 @@ export interface EvidenceViewerTarget {
   page?: number | null;
   /** Short label for the dialog header, e.g. "QUOTE p.1 L4". */
   label: string;
+  /** T26: row text to re-locate in the document's extracted text. When set,
+   *  the dialog shows whether it was found (and where) — never assumed. */
+  quote?: string | null;
 }
+
+const LOCATE_COPY: Record<EvidenceLocation["verification"], string> = {
+  located: "Text found in the document",
+  not_located: "Text NOT found in the extracted document — check manually",
+  unreadable: "Document has no readable text — cannot verify",
+  reference_only: "Structured reference only — text not re-checked",
+  external_unverified: "External source — not verified",
+};
 
 interface Props {
   target: EvidenceViewerTarget | null;
@@ -28,6 +39,19 @@ export default function EvidenceDialog({ target, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const currentUrlRef = useRef<string | null>(null);
+  const [location, setLocation] = useState<EvidenceLocation | null>(null);
+  const [locateFailed, setLocateFailed] = useState(false);
+
+  useEffect(() => {
+    setLocation(null);
+    setLocateFailed(false);
+    if (!target?.quote?.trim()) return;
+    const ctrl = new AbortController();
+    locateEvidence(target.documentId, target.quote.trim(), target.page, ctrl.signal)
+      .then(setLocation)
+      .catch(() => { if (!ctrl.signal.aborted) setLocateFailed(true); });
+    return () => ctrl.abort();
+  }, [target]);
 
   // Fetch the PDF whenever the target changes; revoke any prior blob URL.
   useEffect(() => {
@@ -96,9 +120,11 @@ export default function EvidenceDialog({ target, onClose }: Props) {
 
   if (!target) return null;
 
+  // Prefer the page where the text was actually found.
+  const page = location?.verification === "located" && location.page_no ? location.page_no : target.page;
   const iframeSrc = blobUrl
-    ? target.page && target.page > 0
-      ? `${blobUrl}#page=${target.page}`
+    ? page && page > 0
+      ? `${blobUrl}#page=${page}`
       : blobUrl
     : null;
 
@@ -122,7 +148,7 @@ export default function EvidenceDialog({ target, onClose }: Props) {
                   data-testid="evidence-dialog-source"
                 >
                   {target.filename}
-                  {target.page ? ` · PAGE ${target.page}` : ""}
+                  {page ? ` · PAGE ${page}` : ""}
                 </span>
                 <button
                   type="button"
@@ -137,6 +163,30 @@ export default function EvidenceDialog({ target, onClose }: Props) {
             }
           />
           <PanelBody className="p-0">
+            {target.quote?.trim() && (
+              <div
+                className="border-b border-[var(--rule)] px-5 py-2.5 text-[13px]"
+                data-testid="evidence-dialog-locate"
+                aria-live="polite"
+              >
+                {location ? (
+                  <>
+                    <span className={location.verification === "located" ? "text-[var(--ink-900)]" : "text-[var(--flag-risk)]"}>
+                      {LOCATE_COPY[location.verification] ?? location.verification}
+                      {location.verification === "located" && location.page_no ? ` on page ${location.page_no}` : ""}.
+                    </span>
+                    {location.excerpt && (
+                      <q className="ml-2 text-[var(--ink-600)]">{location.excerpt}</q>
+                    )}
+                    {location.note && <span className="ml-2 text-[12px] text-[var(--ink-600)]">({location.note})</span>}
+                  </>
+                ) : locateFailed ? (
+                  <span className="text-[var(--ink-600)]">Text check unavailable — verification unknown.</span>
+                ) : (
+                  <span className="text-[var(--ink-600)]">Checking the text against the document…</span>
+                )}
+              </div>
+            )}
             {loading && (
               <p className="px-5 py-10 text-sm text-[var(--ink-600)]">
                 Loading document…
@@ -153,7 +203,7 @@ export default function EvidenceDialog({ target, onClose }: Props) {
             {iframeSrc && (
               <iframe
                 src={iframeSrc}
-                title={`${target.filename} page ${target.page ?? 1}`}
+                title={`${target.filename} page ${page ?? 1}`}
                 data-testid="evidence-dialog-iframe"
                 className="block h-[70vh] w-full border-0"
               />

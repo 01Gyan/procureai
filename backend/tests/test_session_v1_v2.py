@@ -27,6 +27,7 @@ from app.auth import (
     _sign,
     csrf_token_for,
     require_any_session,
+    require_legacy_v1_session,
     require_session,
 )
 from app.models.organization_membership import MembershipRole
@@ -390,3 +391,36 @@ def test_both_dependencies_reject_missing_cookie():
             dep(req, _Settings())  # type: ignore[arg-type]
         assert exc.value.status_code == 401
         assert exc.value.detail == "authentication_required"
+
+
+# ---------- V1 transition boundary ----------------------------------------
+
+
+def test_require_legacy_v1_session_is_require_session_alias():
+    """Lock the explicit V1-only name to the shared enforcement.
+
+    ``require_legacy_v1_session`` is the preferred name for business
+    routers that are deliberately staying on V1 during the Phase 3.6e
+    migration. ``require_session`` is the backwards-compatible alias
+    kept for in-flight imports. An accidental rebind that decoupled
+    them would silently fork the V1 boundary; this assertion catches
+    it.
+    """
+    assert require_legacy_v1_session is require_session
+
+
+def test_require_legacy_v1_session_rejects_v2_cookie():
+    """Same V1-only enforcement at the explicit name."""
+    cookie = _v2_cookie()
+    req = _Req({SESSION_COOKIE: cookie})
+    with pytest.raises(HTTPException) as exc:
+        require_legacy_v1_session(req, _Settings())  # type: ignore[arg-type]
+    assert exc.value.status_code == 401
+    assert exc.value.detail == "authentication_required"
+
+
+def test_require_legacy_v1_session_accepts_v1_cookie():
+    cookie, _csrf, _iat = _issue_session(SECRET, "alice")
+    req = _Req({SESSION_COOKIE: cookie})
+    user = require_legacy_v1_session(req, _Settings())  # type: ignore[arg-type]
+    assert user.legacy_mode is True

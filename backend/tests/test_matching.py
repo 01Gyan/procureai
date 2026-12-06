@@ -26,17 +26,17 @@ DATASET_PDF_DIR = (
 # ---- Helpers -----------------------------------------------------------------
 
 
-def _create_project(client, name: str = "Matching test") -> dict:
-    r = client.post("/projects", json={"name": name})
+def _create_project(v2_buyer_client, name: str = "Matching test") -> dict:
+    r = v2_buyer_client.post("/projects", json={"name": name})
     assert r.status_code == 201, r.text
     return r.json()
 
 
 def _upload_extract_parse(
-    client, project_id: str, filename: str, doc_type: str,
+    client, v2_buyer_client, project_id: str, filename: str, doc_type: str,
 ) -> dict:
     pdf_bytes = (DATASET_PDF_DIR / filename).read_bytes()
-    up = client.post(
+    up = v2_buyer_client.post(
         "/documents",
         data={"project_id": project_id, "type": doc_type},
         files={"file": (filename, pdf_bytes, "application/pdf")},
@@ -44,34 +44,34 @@ def _upload_extract_parse(
     assert up.status_code == 201, up.text
     doc = up.json()
 
-    ex = client.post(f"/documents/{doc['id']}/extract")
+    ex = v2_buyer_client.post(f"/documents/{doc['id']}/extract")
     assert ex.status_code == 200 and ex.json()["parse_status"] == "parsed"
 
-    pi = client.post(f"/documents/{doc['id']}/parse-items")
+    pi = v2_buyer_client.post(f"/documents/{doc['id']}/parse-items")
     assert pi.status_code == 200, pi.text
     return doc
 
 
-def _prepare_full_project(client, project_name: str, quotation_filenames: list[str]) -> dict:
+def _prepare_full_project(client, v2_buyer_client, project_name: str, quotation_filenames: list[str]) -> dict:
     """Project pre-loaded with BOQ + the given quotation PDFs."""
-    proj = _create_project(client, name=project_name)
-    _upload_extract_parse(client, proj["id"], "boq.pdf", "boq")
+    proj = _create_project(v2_buyer_client, name=project_name)
+    _upload_extract_parse(client, v2_buyer_client, proj["id"], "boq.pdf", "boq")
     for fname in quotation_filenames:
-        _upload_extract_parse(client, proj["id"], fname, "quotation")
+        _upload_extract_parse(client, v2_buyer_client, proj["id"], fname, "quotation")
     return proj
 
 
 # ---- Happy path --------------------------------------------------------------
 
 
-def test_suggest_matches_links_equivalent_items(client, db_session):
+def test_suggest_matches_links_equivalent_items(client, v2_buyer_client, db_session):
     """BOQ-001 (MCCB 100A 4P 36kA) should match the three suppliers' L1 rows."""
     proj = _prepare_full_project(
-        client, "Match happy",
+        client, v2_buyer_client, "Match happy",
         ["quotation_volteq.pdf", "quotation_northstar.pdf", "quotation_meridian.pdf"],
     )
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3},
     )
     assert resp.status_code == 200, resp.text
@@ -108,10 +108,10 @@ def test_suggest_matches_links_equivalent_items(client, db_session):
     assert "mccb" in top_desc or "circuit breaker" in top_desc
 
 
-def test_all_scores_are_in_unit_interval(client, db_session):
+def test_all_scores_are_in_unit_interval(client, v2_buyer_client, db_session):
     """Every stored similarity_score must satisfy 0.0 ≤ s ≤ 1.0."""
-    proj = _prepare_full_project(client, "Score range", ["quotation_volteq.pdf"])
-    resp = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3})
+    proj = _prepare_full_project(client, v2_buyer_client,"Score range", ["quotation_volteq.pdf"])
+    resp = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3})
     assert resp.status_code == 200
 
     rows = db_session.scalars(
@@ -133,12 +133,12 @@ def test_all_scores_are_in_unit_interval(client, db_session):
 # ---- Mismatch detection ------------------------------------------------------
 
 
-def test_unit_mismatch_is_flagged_for_coil_quotation(client, db_session):
+def test_unit_mismatch_is_flagged_for_coil_quotation(client, v2_buyer_client, db_session):
     """BOQ-006 (metre) vs Northstar L6 (coil) — matcher must flag unit mismatch."""
     proj = _prepare_full_project(
-        client, "Unit mismatch", ["quotation_northstar.pdf"],
+        client, v2_buyer_client, "Unit mismatch", ["quotation_northstar.pdf"],
     )
-    resp = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    resp = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
     assert resp.status_code == 200
 
     boq_006 = db_session.scalar(
@@ -159,12 +159,12 @@ def test_unit_mismatch_is_flagged_for_coil_quotation(client, db_session):
     assert all(m.unit_mismatch is True for m in coil_hits)
 
 
-def test_quantity_mismatch_is_flagged_for_short_quote(client, db_session):
+def test_quantity_mismatch_is_flagged_for_short_quote(client, v2_buyer_client, db_session):
     """BOQ-009 (240 m) vs Meridian L9 (200 m) → quantity_mismatch."""
     proj = _prepare_full_project(
-        client, "Quantity mismatch", ["quotation_meridian.pdf"],
+        client, v2_buyer_client, "Quantity mismatch", ["quotation_meridian.pdf"],
     )
-    resp = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    resp = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
     assert resp.status_code == 200
 
     boq_009 = db_session.scalar(
@@ -188,13 +188,13 @@ def test_quantity_mismatch_is_flagged_for_short_quote(client, db_session):
 # ---- Status-not-auto-confirmed ----------------------------------------------
 
 
-def test_similarity_never_implies_technical_compliance(client, db_session):
+def test_similarity_never_implies_technical_compliance(client, v2_buyer_client, db_session):
     """Every row the matcher writes has status='suggested', never 'confirmed'.
 
     Includes the deliberate 3P-vs-4P near-miss between BOQ-002 and Volteq L2.
     """
-    proj = _prepare_full_project(client, "Suggested only", ["quotation_volteq.pdf"])
-    resp = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3})
+    proj = _prepare_full_project(client, v2_buyer_client,"Suggested only", ["quotation_volteq.pdf"])
+    resp = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3})
     assert resp.status_code == 200
     rows = db_session.scalars(
         select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"]))
@@ -208,9 +208,9 @@ def test_similarity_never_implies_technical_compliance(client, db_session):
 # ---- Edge cases --------------------------------------------------------------
 
 
-def test_project_without_items_returns_empty_result_with_warning(client):
-    proj = _create_project(client, name="Empty project")
-    resp = client.post(f"/projects/{proj['id']}/matches/suggest")
+def test_project_without_items_returns_empty_result_with_warning(client, v2_buyer_client):
+    proj = _create_project(v2_buyer_client,name="Empty project")
+    resp = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["suggestions_created"] == 0
@@ -218,20 +218,20 @@ def test_project_without_items_returns_empty_result_with_warning(client):
     assert "no_boq_items_with_description" in body["warnings"]
 
 
-def test_project_with_boq_but_no_quotes_returns_warning(client):
-    proj = _create_project(client, name="BOQ only")
-    _upload_extract_parse(client, proj["id"], "boq.pdf", "boq")
-    resp = client.post(f"/projects/{proj['id']}/matches/suggest")
+def test_project_with_boq_but_no_quotes_returns_warning(client, v2_buyer_client):
+    proj = _create_project(v2_buyer_client,name="BOQ only")
+    _upload_extract_parse(client, v2_buyer_client, proj["id"], "boq.pdf", "boq")
+    resp = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest")
     assert resp.status_code == 200
     body = resp.json()
     assert body["suggestions_created"] == 0
     assert "no_quote_items_with_description" in body["warnings"]
 
 
-def test_missing_description_items_are_skipped_with_warning(client, db_session):
+def test_missing_description_items_are_skipped_with_warning(client, v2_buyer_client, db_session):
     """BOQ items with blank descriptions must be skipped, not crash the matcher."""
     proj = _prepare_full_project(
-        client, "Blank-desc BOQ", ["quotation_volteq.pdf"],
+        client, v2_buyer_client, "Blank-desc BOQ", ["quotation_volteq.pdf"],
     )
     # Force an existing BOQ item to have no description.
     row = db_session.scalars(
@@ -243,22 +243,22 @@ def test_missing_description_items_are_skipped_with_warning(client, db_session):
     row.specification = None
     db_session.flush()
 
-    resp = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 2})
+    resp = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 2})
     assert resp.status_code == 200
     body = resp.json()
     assert any(w.startswith("boq_items_without_description:") for w in body["warnings"])
     assert body["suggestions_created"] > 0
 
 
-def test_suggest_matches_on_unknown_project_returns_404(client):
-    resp = client.post(f"/projects/{uuid.uuid4()}/matches/suggest")
+def test_suggest_matches_on_unknown_project_returns_404(v2_buyer_client):
+    resp = v2_buyer_client.post(f"/projects/{uuid.uuid4()}/matches/suggest")
     assert resp.status_code == 404
 
 
-def test_suggest_matches_rejects_out_of_range_top_k(client):
-    proj = _create_project(client, name="Bad top_k")
-    r1 = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 0})
-    r2 = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 11})
+def test_suggest_matches_rejects_out_of_range_top_k(client, v2_buyer_client):
+    proj = _create_project(v2_buyer_client,name="Bad top_k")
+    r1 = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 0})
+    r2 = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 11})
     assert r1.status_code == 422
     assert r2.status_code == 422
 
@@ -266,13 +266,13 @@ def test_suggest_matches_rejects_out_of_range_top_k(client):
 # ---- Idempotency + transaction safety ---------------------------------------
 
 
-def test_suggest_matches_is_idempotent_on_repeat(client, db_session):
-    proj = _prepare_full_project(client, "Idempotent", ["quotation_volteq.pdf"])
-    first = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 2})
+def test_suggest_matches_is_idempotent_on_repeat(client, v2_buyer_client, db_session):
+    proj = _prepare_full_project(client, v2_buyer_client,"Idempotent", ["quotation_volteq.pdf"])
+    first = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 2})
     assert first.status_code == 200
     first_count = first.json()["suggestions_created"]
 
-    second = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 2})
+    second = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 2})
     assert second.status_code == 200
     second_body = second.json()
     assert second_body["suggestions_created"] == 0  # no new rows
@@ -284,16 +284,16 @@ def test_suggest_matches_is_idempotent_on_repeat(client, db_session):
     assert len(rows) == first_count  # no duplicates
 
 
-def test_suggest_matches_preserves_confirmed_decisions(client, db_session):
-    proj = _prepare_full_project(client, "Preserve confirmed", ["quotation_volteq.pdf"])
-    first = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
+def test_suggest_matches_preserves_confirmed_decisions(client, v2_buyer_client, db_session):
+    proj = _prepare_full_project(client, v2_buyer_client,"Preserve confirmed", ["quotation_volteq.pdf"])
+    first = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
     assert first.status_code == 200
 
     # Confirm one of the matches
     one = db_session.scalars(
         select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"])).limit(1)
     ).first()
-    confirm = client.post(
+    confirm = v2_buyer_client.post(
         f"/matches/{one.id}/confirm",
         json={"reviewer": "Gyan", "notes": "verified against datasheet"},
     )
@@ -301,7 +301,7 @@ def test_suggest_matches_preserves_confirmed_decisions(client, db_session):
     assert confirm.json()["status"] == "confirmed"
 
     # Re-run suggest; confirmed row must stay confirmed, counter reports it preserved.
-    second = client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
+    second = v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
     assert second.status_code == 200
     body = second.json()
     assert body["confirmed_preserved"] >= 1
@@ -311,21 +311,21 @@ def test_suggest_matches_preserves_confirmed_decisions(client, db_session):
     assert one.confirmed_by == "Gyan"
 
 
-def test_suggest_matches_preserves_rejected_decisions(client, db_session):
-    proj = _prepare_full_project(client, "Preserve rejected", ["quotation_volteq.pdf"])
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
+def test_suggest_matches_preserves_rejected_decisions(client, v2_buyer_client, db_session):
+    proj = _prepare_full_project(client, v2_buyer_client,"Preserve rejected", ["quotation_volteq.pdf"])
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
 
     one = db_session.scalars(
         select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"])).limit(1)
     ).first()
-    reject = client.post(
+    reject = v2_buyer_client.post(
         f"/matches/{one.id}/reject",
         json={"reviewer": "Gyan", "notes": "wrong pole count"},
     )
     assert reject.status_code == 200, reject.text
     assert reject.json()["status"] == "rejected"
 
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
     db_session.refresh(one)
     assert one.status == "rejected"
     assert one.rejected_by == "Gyan"
@@ -335,7 +335,7 @@ def test_suggest_matches_preserves_rejected_decisions(client, db_session):
 
 
 def test_suggest_matches_rolls_back_on_mid_run_failure(
-    client, db_session, monkeypatch,
+    client, v2_buyer_client, db_session, monkeypatch,
 ):
     """Inject a failure after a few rows have been staged; confirm the whole
     transaction rolls back so no partial item_match rows remain in the DB.
@@ -347,7 +347,7 @@ def test_suggest_matches_rolls_back_on_mid_run_failure(
     return HTTP 500 — leaving zero matches persisted for this project.
     """
     proj = _prepare_full_project(
-        client, "Rollback test", ["quotation_volteq.pdf"],
+        client, v2_buyer_client, "Rollback test", ["quotation_volteq.pdf"],
     )
     # Baseline: no matches exist for this project yet.
     db_session.expire_all()
@@ -369,7 +369,7 @@ def test_suggest_matches_rolls_back_on_mid_run_failure(
 
     monkeypatch.setattr(matching_module, "_clamp_score", flaky_clamp)
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3},
     )
     assert resp.status_code == 500, resp.text
@@ -391,14 +391,14 @@ def test_suggest_matches_rolls_back_on_mid_run_failure(
 # ---- Confirm / reject metadata ----------------------------------------------
 
 
-def test_confirm_match_records_reviewer_and_timestamp(client, db_session):
-    proj = _prepare_full_project(client, "Confirm meta", ["quotation_volteq.pdf"])
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
+def test_confirm_match_records_reviewer_and_timestamp(client, v2_buyer_client, db_session):
+    proj = _prepare_full_project(client, v2_buyer_client,"Confirm meta", ["quotation_volteq.pdf"])
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
 
     m = db_session.scalars(
         select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"])).limit(1)
     ).first()
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/matches/{m.id}/confirm",
         json={"reviewer": "Alice"},
     )
@@ -411,19 +411,19 @@ def test_confirm_match_records_reviewer_and_timestamp(client, db_session):
     assert body["rejected_at"] is None
 
 
-def test_review_unknown_match_returns_404(client):
+def test_review_unknown_match_returns_404(v2_buyer_client):
     bad_id = uuid.uuid4()
-    r1 = client.post(f"/matches/{bad_id}/confirm", json={"reviewer": "X"})
-    r2 = client.post(f"/matches/{bad_id}/reject", json={"reviewer": "X"})
+    r1 = v2_buyer_client.post(f"/matches/{bad_id}/confirm", json={"reviewer": "X"})
+    r2 = v2_buyer_client.post(f"/matches/{bad_id}/reject", json={"reviewer": "X"})
     assert r1.status_code == 404
     assert r2.status_code == 404
 
 
-def test_list_matches_returns_disclaimer_and_rows(client, db_session):
-    proj = _prepare_full_project(client, "List matches", ["quotation_volteq.pdf"])
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 2})
+def test_list_matches_returns_disclaimer_and_rows(client, v2_buyer_client, db_session):
+    proj = _prepare_full_project(client, v2_buyer_client,"List matches", ["quotation_volteq.pdf"])
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 2})
 
-    resp = client.get(f"/projects/{proj['id']}/matches")
+    resp = v2_buyer_client.get(f"/projects/{proj['id']}/matches")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert "Similarity measures text overlap only" in body["disclaimer"]
@@ -457,14 +457,14 @@ def _first_coil_match(db_session, project_id: str):
     raise AssertionError("no coil-unit ItemMatch found in seeded project")
 
 
-def test_confirm_unit_mismatch_without_ack_returns_409(client, db_session):
+def test_confirm_unit_mismatch_without_ack_returns_409(client, v2_buyer_client, db_session):
     proj = _prepare_full_project(
-        client, "Ack gate missing", ["quotation_northstar.pdf"],
+        client, v2_buyer_client, "Ack gate missing", ["quotation_northstar.pdf"],
     )
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
     _, m = _first_coil_match(db_session, proj["id"])
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/matches/{m.id}/confirm",
         json={"reviewer": "Gyan"},  # acknowledge_unit_mismatch omitted
     )
@@ -482,15 +482,15 @@ def test_confirm_unit_mismatch_without_ack_returns_409(client, db_session):
 
 
 def test_confirm_unit_mismatch_with_explicit_ack_succeeds_and_audits(
-    client, db_session,
+    client, v2_buyer_client, db_session,
 ):
     proj = _prepare_full_project(
-        client, "Ack gate explicit", ["quotation_northstar.pdf"],
+        client, v2_buyer_client, "Ack gate explicit", ["quotation_northstar.pdf"],
     )
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
     _, m = _first_coil_match(db_session, proj["id"])
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/matches/{m.id}/confirm",
         json={
             "reviewer": "Gyan",
@@ -511,12 +511,12 @@ def test_confirm_unit_mismatch_with_explicit_ack_succeeds_and_audits(
     assert body["unit_mismatch"] is True
 
 
-def test_confirm_normal_match_does_not_require_ack(client, db_session):
+def test_confirm_normal_match_does_not_require_ack(client, v2_buyer_client, db_session):
     """BOQ-001 ↔ matching quote (no unit mismatch) still confirms with just a reviewer."""
     proj = _prepare_full_project(
-        client, "No ack needed", ["quotation_volteq.pdf"],
+        client, v2_buyer_client, "No ack needed", ["quotation_volteq.pdf"],
     )
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1})
     clean_match = db_session.scalar(
         select(ItemMatch)
         .where(ItemMatch.project_id == uuid.UUID(proj["id"]))
@@ -525,7 +525,7 @@ def test_confirm_normal_match_does_not_require_ack(client, db_session):
     )
     assert clean_match is not None
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/matches/{clean_match.id}/confirm",
         json={"reviewer": "Alice"},
     )
@@ -537,15 +537,15 @@ def test_confirm_normal_match_does_not_require_ack(client, db_session):
 
 
 def test_reconfirm_already_confirmed_mismatch_with_ack_preserves_original_audit(
-    client, db_session,
+    client, v2_buyer_client, db_session,
 ):
     """Retroactive-ack path: original confirmed_by / confirmed_at preserved;
     notes gains the audit prefix without losing prior user text."""
     from datetime import datetime, timezone
     proj = _prepare_full_project(
-        client, "Retroactive ack", ["quotation_northstar.pdf"],
+        client, v2_buyer_client, "Retroactive ack", ["quotation_northstar.pdf"],
     )
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
     _, m = _first_coil_match(db_session, proj["id"])
     # Simulate a row that was confirmed before the gate existed.
     orig_at = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -555,7 +555,7 @@ def test_reconfirm_already_confirmed_mismatch_with_ack_preserves_original_audit(
     m.notes = "Pre-existing reviewer note"
     db_session.commit()
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/matches/{m.id}/confirm",
         json={"reviewer": "Gyan", "acknowledge_unit_mismatch": True},
     )
@@ -570,7 +570,7 @@ def test_reconfirm_already_confirmed_mismatch_with_ack_preserves_original_audit(
     assert body["unit_mismatch"] is True
 
     # Second ack-POST is idempotent: no double-prefix.
-    resp2 = client.post(
+    resp2 = v2_buyer_client.post(
         f"/matches/{m.id}/confirm",
         json={"reviewer": "Dana", "acknowledge_unit_mismatch": True},
     )
@@ -582,14 +582,14 @@ def test_reconfirm_already_confirmed_mismatch_with_ack_preserves_original_audit(
 
 
 def test_reconfirm_already_confirmed_mismatch_without_ack_still_409(
-    client, db_session,
+    client, v2_buyer_client, db_session,
 ):
     """The retroactive path is still gated — missing ack returns 409."""
     from datetime import datetime, timezone
     proj = _prepare_full_project(
-        client, "Retroactive gate", ["quotation_northstar.pdf"],
+        client, v2_buyer_client, "Retroactive gate", ["quotation_northstar.pdf"],
     )
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
     _, m = _first_coil_match(db_session, proj["id"])
     m.status = "confirmed"
     m.confirmed_by = "OriginalReviewer"
@@ -597,7 +597,7 @@ def test_reconfirm_already_confirmed_mismatch_without_ack_still_409(
     m.notes = None
     db_session.commit()
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/matches/{m.id}/confirm",
         json={"reviewer": "Gyan"},  # no ack flag
     )
@@ -656,11 +656,11 @@ def test_acknowledged_unit_mismatch_still_blocks_cost_comparison_downstream(
 # ---- Stale-suggestion pruning (opt-in) --------------------------------------
 
 
-def test_prune_stale_removes_suggested_outside_current_top_k(client, db_session):
+def test_prune_stale_removes_suggested_outside_current_top_k(client, v2_buyer_client, db_session):
     """top_k=5 populates 5 suggestions; a second run with top_k=1 + prune
     deletes the four suggestions no longer in top-k on each BOQ."""
-    proj = _prepare_full_project(client, "Prune stale", ["quotation_volteq.pdf"])
-    first = client.post(
+    proj = _prepare_full_project(client, v2_buyer_client,"Prune stale", ["quotation_volteq.pdf"])
+    first = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5},
     )
     assert first.status_code == 200, first.text
@@ -669,7 +669,7 @@ def test_prune_stale_removes_suggested_outside_current_top_k(client, db_session)
     ).all()
     assert len(before) > 0
 
-    second = client.post(
+    second = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest",
         json={"top_k": 1, "prune_stale_suggested": True},
     )
@@ -693,9 +693,9 @@ def test_prune_stale_removes_suggested_outside_current_top_k(client, db_session)
         assert len(rows) == 1, f"BOQ {b.item_code} kept {len(rows)} rows, expected 1"
 
 
-def test_prune_default_off_leaves_old_suggestions_in_place(client, db_session):
-    proj = _prepare_full_project(client, "Prune default off", ["quotation_volteq.pdf"])
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+def test_prune_default_off_leaves_old_suggestions_in_place(client, v2_buyer_client, db_session):
+    proj = _prepare_full_project(client, v2_buyer_client,"Prune default off", ["quotation_volteq.pdf"])
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
     db_session.expire_all()
     before = db_session.scalars(
         select(ItemMatch).where(ItemMatch.project_id == uuid.UUID(proj["id"]))
@@ -703,7 +703,7 @@ def test_prune_default_off_leaves_old_suggestions_in_place(client, db_session):
     before_count = len(before)
     assert before_count > 0
 
-    second = client.post(
+    second = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest", json={"top_k": 1},
     )
     assert second.status_code == 200
@@ -717,11 +717,11 @@ def test_prune_default_off_leaves_old_suggestions_in_place(client, db_session):
     assert len(after) == before_count
 
 
-def test_prune_preserves_confirmed_outside_top_k(client, db_session):
+def test_prune_preserves_confirmed_outside_top_k(client, v2_buyer_client, db_session):
     """A row confirmed under top_k=5 must survive a prune under top_k=1
     even when it is no longer in the fresh top-k."""
-    proj = _prepare_full_project(client, "Prune keeps confirmed", ["quotation_volteq.pdf"])
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    proj = _prepare_full_project(client, v2_buyer_client,"Prune keeps confirmed", ["quotation_volteq.pdf"])
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
     db_session.expire_all()
 
     # Pick a non-top-1 row (lowest-scored suggested) for some BOQ and confirm it.
@@ -739,14 +739,14 @@ def test_prune_preserves_confirmed_outside_top_k(client, db_session):
     ).all()
     assert len(rows) >= 2, "need a non-top-1 row to confirm"
     target = rows[0]  # lowest score, unlikely to remain in top-1
-    confirm = client.post(
+    confirm = v2_buyer_client.post(
         f"/matches/{target.id}/confirm", json={"reviewer": "Bob"},
     )
     assert confirm.status_code == 200, confirm.text
 
     # Now prune with top_k=1. The confirmed row must survive even though
     # it is almost certainly no longer in the fresh top-k set.
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest",
         json={"top_k": 1, "prune_stale_suggested": True},
     )
@@ -759,9 +759,9 @@ def test_prune_preserves_confirmed_outside_top_k(client, db_session):
     assert reread.confirmed_by == "Bob"
 
 
-def test_prune_preserves_rejected_outside_top_k(client, db_session):
-    proj = _prepare_full_project(client, "Prune keeps rejected", ["quotation_volteq.pdf"])
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+def test_prune_preserves_rejected_outside_top_k(client, v2_buyer_client, db_session):
+    proj = _prepare_full_project(client, v2_buyer_client,"Prune keeps rejected", ["quotation_volteq.pdf"])
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
     db_session.expire_all()
 
     boq = db_session.scalar(
@@ -776,10 +776,10 @@ def test_prune_preserves_rejected_outside_top_k(client, db_session):
     ).all()
     assert len(rows) >= 2
     target = rows[0]
-    rej = client.post(f"/matches/{target.id}/reject", json={"reviewer": "Carol"})
+    rej = v2_buyer_client.post(f"/matches/{target.id}/reject", json={"reviewer": "Carol"})
     assert rej.status_code == 200, rej.text
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest",
         json={"top_k": 1, "prune_stale_suggested": True},
     )
@@ -792,13 +792,13 @@ def test_prune_preserves_rejected_outside_top_k(client, db_session):
     assert reread.rejected_by == "Carol"
 
 
-def test_prune_leaves_unevaluated_boq_rows_untouched(client, db_session):
+def test_prune_leaves_unevaluated_boq_rows_untouched(client, v2_buyer_client, db_session):
     """A BOQ with no description cannot be scored this run; its stale
     suggestions must NOT be deleted even when prune is on."""
     proj = _prepare_full_project(
-        client, "Prune skips unscored boq", ["quotation_volteq.pdf"],
+        client, v2_buyer_client, "Prune skips unscored boq", ["quotation_volteq.pdf"],
     )
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3})
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3})
     db_session.expire_all()
 
     # Pick one BOQ that has suggestions, then blank its description so the
@@ -819,7 +819,7 @@ def test_prune_leaves_unevaluated_boq_rows_untouched(client, db_session):
     boq.specification = None
     db_session.commit()
 
-    resp = client.post(
+    resp = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest",
         json={"top_k": 1, "prune_stale_suggested": True},
     )
@@ -839,10 +839,10 @@ def test_prune_leaves_unevaluated_boq_rows_untouched(client, db_session):
     )
 
 
-def test_prune_on_empty_project_is_noop(client):
+def test_prune_on_empty_project_is_noop(client, v2_buyer_client):
     """No BOQ items → nothing scored → nothing pruned, no SQL error."""
-    proj = _create_project(client, name="Prune empty project")
-    resp = client.post(
+    proj = _create_project(v2_buyer_client,name="Prune empty project")
+    resp = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest",
         json={"top_k": 1, "prune_stale_suggested": True},
     )
@@ -853,13 +853,13 @@ def test_prune_on_empty_project_is_noop(client):
     assert "no_boq_items_with_description" in body["warnings"]
 
 
-def test_prune_is_idempotent_on_repeat(client, db_session):
+def test_prune_is_idempotent_on_repeat(client, v2_buyer_client, db_session):
     """Two consecutive prune-on runs with identical inputs must settle on
     the same row set; the second run reports 0 pruned and 0 created."""
-    proj = _prepare_full_project(client, "Prune idempotent", ["quotation_volteq.pdf"])
-    client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
+    proj = _prepare_full_project(client, v2_buyer_client,"Prune idempotent", ["quotation_volteq.pdf"])
+    v2_buyer_client.post(f"/projects/{proj['id']}/matches/suggest", json={"top_k": 5})
 
-    first = client.post(
+    first = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest",
         json={"top_k": 2, "prune_stale_suggested": True},
     )
@@ -875,7 +875,7 @@ def test_prune_is_idempotent_on_repeat(client, db_session):
         ).all()
     }
 
-    second = client.post(
+    second = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest",
         json={"top_k": 2, "prune_stale_suggested": True},
     )

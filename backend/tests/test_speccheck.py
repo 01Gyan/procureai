@@ -32,34 +32,34 @@ PDF_DIR = DATASET_DIR / "pdf"
 # ---- Setup helpers -----------------------------------------------------------
 
 
-def _create_project(client, name: str) -> dict:
-    r = client.post("/projects", json={"name": name})
+def _create_project(v2_buyer_client, name: str) -> dict:
+    r = v2_buyer_client.post("/projects", json={"name": name})
     assert r.status_code == 201, r.text
     return r.json()
 
 
-def _upload_extract_parse(client, project_id: str, filename: str, doc_type: str) -> None:
+def _upload_extract_parse(client, v2_buyer_client, project_id: str, filename: str, doc_type: str) -> None:
     pdf_bytes = (PDF_DIR / filename).read_bytes()
-    up = client.post(
+    up = v2_buyer_client.post(
         "/documents",
         data={"project_id": project_id, "type": doc_type},
         files={"file": (filename, pdf_bytes, "application/pdf")},
     )
     assert up.status_code == 201, up.text
     doc_id = up.json()["id"]
-    ex = client.post(f"/documents/{doc_id}/extract")
+    ex = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert ex.status_code == 200 and ex.json()["parse_status"] == "parsed"
-    pi = client.post(f"/documents/{doc_id}/parse-items")
+    pi = v2_buyer_client.post(f"/documents/{doc_id}/parse-items")
     assert pi.status_code == 200, pi.text
 
 
-def _prepare(client, db_session, name: str, quotations: list[str]) -> dict:
-    proj = _create_project(client, name)
-    _upload_extract_parse(client, proj["id"], "boq.pdf", "boq")
+def _prepare(client, v2_buyer_client, db_session, name: str, quotations: list[str]) -> dict:
+    proj = _create_project(v2_buyer_client, name)
+    _upload_extract_parse(client, v2_buyer_client, proj["id"], "boq.pdf", "boq")
     for q in quotations:
-        _upload_extract_parse(client, proj["id"], q, "quotation")
+        _upload_extract_parse(client, v2_buyer_client, proj["id"], q, "quotation")
     # Matcher produces suggested matches to work from.
-    sug = client.post(
+    sug = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3},
     )
     assert sug.status_code == 200, sug.text
@@ -75,7 +75,7 @@ def _prepare(client, db_session, name: str, quotations: list[str]) -> dict:
 
 
 def _confirm_best_match_for_boq(
-    client, db_session, project_id: str, boq_code: str, supplier_name_fragment: str,
+    client, v2_buyer_client, db_session, project_id: str, boq_code: str, supplier_name_fragment: str,
 ) -> str:
     """Confirm the highest-scoring suggested match for a BOQ item whose quote's
     description mentions ``supplier_name_fragment``-equivalent content."""
@@ -101,13 +101,13 @@ def _confirm_best_match_for_boq(
     assert chosen is not None, (
         f"no suggested match for BOQ {boq_code} with quotation_ref ~ {supplier_name_fragment}"
     )
-    r = client.post(f"/matches/{chosen.id}/confirm", json={"reviewer": "Gyan"})
+    r = v2_buyer_client.post(f"/matches/{chosen.id}/confirm", json={"reviewer": "Gyan"})
     assert r.status_code == 200
     return str(chosen.id)
 
 
 def _confirm_all_line_parity_matches(
-    client, db_session, project_id: str,
+    client, v2_buyer_client, db_session, project_id: str,
 ) -> list[str]:
     """Confirm the line_no-equal match for every BOQ line that has one."""
     boqs = db_session.scalars(
@@ -121,7 +121,7 @@ def _confirm_all_line_parity_matches(
         for m in matches:
             q = db_session.get(QuoteItem, m.quote_item_id)
             if q and q.line_no == boq.line_no:
-                r = client.post(f"/matches/{m.id}/confirm", json={"reviewer": "Gyan"})
+                r = v2_buyer_client.post(f"/matches/{m.id}/confirm", json={"reviewer": "Gyan"})
                 assert r.status_code == 200
                 confirmed_ids.append(str(m.id))
     return confirmed_ids
@@ -180,13 +180,13 @@ def test_values_equal_tolerant_only_between_numeric_types():
 # ---- Route-level tests -------------------------------------------------------
 
 
-def test_speccheck_confirmed_match_writes_authoritative_rows(client, db_session):
-    proj = _prepare(client, db_session, "SpecCheck confirmed", ["quotation_volteq.pdf"])
+def test_speccheck_confirmed_match_writes_authoritative_rows(client, v2_buyer_client, db_session):
+    proj = _prepare(client, v2_buyer_client, db_session, "SpecCheck confirmed", ["quotation_volteq.pdf"])
     _confirm_best_match_for_boq(
-        client, db_session, proj["id"], "BOQ-001", "VOLTEQ",
+        client, v2_buyer_client, db_session, proj["id"], "BOQ-001", "VOLTEQ",
     )
 
-    r = client.post(f"/projects/{proj['id']}/speccheck/run")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["mode"] == "confirmed"
@@ -209,14 +209,14 @@ def test_speccheck_confirmed_match_writes_authoritative_rows(client, db_session)
     assert poles_row.mandatory is True
 
 
-def test_speccheck_non_compliance_on_wrong_poles(client, db_session):
+def test_speccheck_non_compliance_on_wrong_poles(client, v2_buyer_client, db_session):
     """Volteq L2 quotes 3-pole MCCB where BOQ-002 requires 4-pole."""
-    proj = _prepare(client, db_session, "SpecCheck poles", ["quotation_volteq.pdf"])
+    proj = _prepare(client, v2_buyer_client, db_session, "SpecCheck poles", ["quotation_volteq.pdf"])
     _confirm_best_match_for_boq(
-        client, db_session, proj["id"], "BOQ-002", "VOLTEQ",
+        client, v2_buyer_client, db_session, proj["id"], "BOQ-002", "VOLTEQ",
     )
 
-    r = client.post(f"/projects/{proj['id']}/speccheck/run")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run")
     assert r.status_code == 200
     assert r.json()["counts_by_result"]["non_compliant"] >= 1
 
@@ -231,14 +231,14 @@ def test_speccheck_non_compliance_on_wrong_poles(client, db_session):
     assert poles_row.mandatory is True
 
 
-def test_speccheck_missing_quoted_attribute_is_unknown(client, db_session):
+def test_speccheck_missing_quoted_attribute_is_unknown(client, v2_buyer_client, db_session):
     """Meridian L2 omits trip_type — must come back as unknown, not non_compliant."""
-    proj = _prepare(client, db_session, "SpecCheck unknown", ["quotation_meridian.pdf"])
+    proj = _prepare(client, v2_buyer_client, db_session, "SpecCheck unknown", ["quotation_meridian.pdf"])
     _confirm_best_match_for_boq(
-        client, db_session, proj["id"], "BOQ-002", "MPS",
+        client, v2_buyer_client, db_session, proj["id"], "BOQ-002", "MPS",
     )
 
-    r = client.post(f"/projects/{proj['id']}/speccheck/run")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run")
     assert r.status_code == 200
 
     trip = db_session.scalar(
@@ -252,14 +252,14 @@ def test_speccheck_missing_quoted_attribute_is_unknown(client, db_session):
     assert trip.reason == "missing_in_quote"
 
 
-def test_speccheck_ip_rating_non_compliance(client, db_session):
+def test_speccheck_ip_rating_non_compliance(client, v2_buyer_client, db_session):
     """Meridian L15 offers IP54 where BOQ-015 requires IP65."""
-    proj = _prepare(client, db_session, "SpecCheck IP", ["quotation_meridian.pdf"])
+    proj = _prepare(client, v2_buyer_client, db_session, "SpecCheck IP", ["quotation_meridian.pdf"])
     _confirm_best_match_for_boq(
-        client, db_session, proj["id"], "BOQ-015", "MPS",
+        client, v2_buyer_client, db_session, proj["id"], "BOQ-015", "MPS",
     )
 
-    r = client.post(f"/projects/{proj['id']}/speccheck/run")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run")
     assert r.status_code == 200
 
     ip_row = db_session.scalar(
@@ -273,21 +273,21 @@ def test_speccheck_ip_rating_non_compliance(client, db_session):
     assert ip_row.rule_applied == "ip_rating"
 
 
-def test_speccheck_mode_confirmed_ignores_suggested(client, db_session):
-    proj = _prepare(client, db_session, "SpecCheck mode confirmed", ["quotation_volteq.pdf"])
+def test_speccheck_mode_confirmed_ignores_suggested(client, v2_buyer_client, db_session):
+    proj = _prepare(client, v2_buyer_client, db_session, "SpecCheck mode confirmed", ["quotation_volteq.pdf"])
     # No confirms at all → confirmed mode writes nothing and warns.
 
-    r = client.post(f"/projects/{proj['id']}/speccheck/run")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["rows_created"] == 0
     assert "no_confirmed_matches" in body["warnings"]
 
 
-def test_speccheck_mode_all_includes_suggested_as_provisional(client, db_session):
-    proj = _prepare(client, db_session, "SpecCheck mode all", ["quotation_volteq.pdf"])
+def test_speccheck_mode_all_includes_suggested_as_provisional(client, v2_buyer_client, db_session):
+    proj = _prepare(client, v2_buyer_client, db_session, "SpecCheck mode all", ["quotation_volteq.pdf"])
 
-    r = client.post(
+    r = v2_buyer_client.post(
         f"/projects/{proj['id']}/speccheck/run", json={"mode": "all"},
     )
     assert r.status_code == 200
@@ -301,12 +301,12 @@ def test_speccheck_mode_all_includes_suggested_as_provisional(client, db_session
     assert all(row.provisional is True for row in rows)
 
 
-def test_speccheck_idempotent_on_repeat(client, db_session):
-    proj = _prepare(client, db_session, "SpecCheck idempotent", ["quotation_volteq.pdf"])
-    _confirm_best_match_for_boq(client, db_session, proj["id"], "BOQ-001", "VOLTEQ")
+def test_speccheck_idempotent_on_repeat(client, v2_buyer_client, db_session):
+    proj = _prepare(client, v2_buyer_client, db_session, "SpecCheck idempotent", ["quotation_volteq.pdf"])
+    _confirm_best_match_for_boq(client, v2_buyer_client, db_session, proj["id"], "BOQ-001", "VOLTEQ")
 
-    first = client.post(f"/projects/{proj['id']}/speccheck/run").json()
-    second = client.post(f"/projects/{proj['id']}/speccheck/run").json()
+    first = v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run").json()
+    second = v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run").json()
     assert second["rows_created"] == 0
     assert second["rows_updated"] == first["rows_created"]
 
@@ -319,10 +319,10 @@ def test_speccheck_idempotent_on_repeat(client, db_session):
 
 
 def test_speccheck_rolls_back_on_mid_run_failure(
-    client, db_session, monkeypatch,
+    client, v2_buyer_client, db_session, monkeypatch,
 ):
-    proj = _prepare(client, db_session, "SpecCheck rollback", ["quotation_volteq.pdf"])
-    _confirm_best_match_for_boq(client, db_session, proj["id"], "BOQ-001", "VOLTEQ")
+    proj = _prepare(client, v2_buyer_client, db_session, "SpecCheck rollback", ["quotation_volteq.pdf"])
+    _confirm_best_match_for_boq(client, v2_buyer_client, db_session, proj["id"], "BOQ-001", "VOLTEQ")
 
     import app.services.speccheck as mod
     call_count = {"n": 0}
@@ -336,7 +336,7 @@ def test_speccheck_rolls_back_on_mid_run_failure(
 
     monkeypatch.setattr(mod, "compare_attribute", flaky)
 
-    r = client.post(f"/projects/{proj['id']}/speccheck/run")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run")
     assert r.status_code == 500
     assert r.json()["detail"] == "speccheck_failed"
     assert call_count["n"] > 2
@@ -350,12 +350,64 @@ def test_speccheck_rolls_back_on_mid_run_failure(
     assert leftover == []
 
 
-def test_list_compliance_checks(client, db_session):
-    proj = _prepare(client, db_session, "SpecCheck list", ["quotation_volteq.pdf"])
-    _confirm_best_match_for_boq(client, db_session, proj["id"], "BOQ-001", "VOLTEQ")
-    client.post(f"/projects/{proj['id']}/speccheck/run")
+def test_speccheck_warns_per_boq_when_attributes_unseeded(
+    client, v2_buyer_client, db_session,
+):
+    """Regression: a confirmed match whose BOQ row has NO seeded requirements
+    must NOT silently return `counts={0,0,0}` with no explanation. The service
+    emits one `no_requirements_for_boq_line:<n>` warning per affected BOQ line
+    and writes zero ComplianceCheck rows — so missing evidence is never shown
+    as compliant, and the user learns what to fix.
+    """
+    proj = _prepare(
+        client, v2_buyer_client, db_session,
+        "SpecCheck unseeded attributes", ["quotation_volteq.pdf"],
+    )
+    # Null out the seeded BOQ attributes to simulate a project where the
+    # reviewer uploaded BOQ + quotations but never ran the attribute seeder.
+    db_session.query(BoqItem).filter(
+        BoqItem.project_id == uuid.UUID(proj["id"])
+    ).update({BoqItem.attributes: None}, synchronize_session=False)
+    db_session.flush()
 
-    r = client.get(f"/projects/{proj['id']}/compliance-checks")
+    match_id = _confirm_best_match_for_boq(
+        client, v2_buyer_client, db_session, proj["id"], "BOQ-001", "VOLTEQ",
+    )
+    assert match_id  # confirmation itself still works
+
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run")
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    # Zero rows is correct here — there is literally nothing to verify.
+    # The contract is: do not pretend to have evaluated anything.
+    assert body["rows_created"] == 0
+    assert body["counts_by_result"] == {"compliant": 0, "non_compliant": 0, "unknown": 0}
+
+    # The specific actionable warning is surfaced, naming the BOQ line number.
+    boq = db_session.scalar(
+        select(BoqItem)
+        .where(BoqItem.project_id == uuid.UUID(proj["id"]))
+        .where(BoqItem.item_code == "BOQ-001")
+    )
+    expected = f"no_requirements_for_boq_line:{boq.line_no}"
+    assert expected in body["warnings"], body["warnings"]
+
+    # Honesty guard: no ComplianceCheck row was written for the un-seeded BOQ.
+    rows = db_session.scalars(
+        select(ComplianceCheck).where(
+            ComplianceCheck.project_id == uuid.UUID(proj["id"])
+        )
+    ).all()
+    assert rows == []
+
+
+def test_list_compliance_checks(client, v2_buyer_client, db_session):
+    proj = _prepare(client, v2_buyer_client, db_session, "SpecCheck list", ["quotation_volteq.pdf"])
+    _confirm_best_match_for_boq(client, v2_buyer_client, db_session, proj["id"], "BOQ-001", "VOLTEQ")
+    v2_buyer_client.post(f"/projects/{proj['id']}/speccheck/run")
+
+    r = v2_buyer_client.get(f"/projects/{proj['id']}/compliance-checks")
     assert r.status_code == 200, r.text
     body = r.json()
     assert len(body["checks"]) >= 1

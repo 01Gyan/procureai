@@ -47,6 +47,13 @@ function mount() {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  // These page tests exercise Super Admin actions; AdminGate (not mounted
+  // here) normally provides the signed session. Admin-role hiding is
+  // covered in routes.test.tsx.
+  qc.setQueryData(["whoami"], {
+    username: "root@example.com", csrf_token: "tok", shared_credential_warning: "",
+    role: "platform_super_admin", organization_id: "00000000-0000-0000-0000-000000000001",
+  });
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>

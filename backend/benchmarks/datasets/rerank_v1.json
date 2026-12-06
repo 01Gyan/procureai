@@ -1,0 +1,33 @@
+{
+  "dataset": "match_rerank",
+  "version": "1.0",
+  "synthetic": true,
+  "provenance": "Hand-constructed candidate sets (2026-12-05). Each set has one labelled correct quote line; signals mimic what matching + SpecCheck produce. Designed to include lexical traps (high similarity, wrong spec). Not real supplier data.",
+  "cases": [
+    {"id": "mcb-rating-trap", "correct": "b", "candidates": [
+      {"key": "a", "similarity": 0.82, "findings": ["DEVIATION", "COMPLIANT"], "mandatory": ["DEVIATION"], "located": 2, "locatable": 2, "qty": false, "unit": false, "warnings": 0, "persisted": []},
+      {"key": "b", "similarity": 0.71, "findings": ["COMPLIANT", "COMPLIANT"], "mandatory": ["COMPLIANT"], "located": 2, "locatable": 2, "qty": false, "unit": false, "warnings": 0, "persisted": []}]},
+    {"id": "cable-size-trap", "correct": "c", "candidates": [
+      {"key": "a", "similarity": 0.9, "findings": ["DEVIATION", "COMPLIANT", "COMPLIANT"], "mandatory": ["DEVIATION"], "located": 3, "locatable": 3, "qty": false, "unit": false, "warnings": 0, "persisted": []},
+      {"key": "b", "similarity": 0.6, "findings": ["MISSING", "COMPLIANT", "UNCLEAR"], "mandatory": ["MISSING"], "located": 1, "locatable": 2, "qty": false, "unit": false, "warnings": 1, "persisted": []},
+      {"key": "c", "similarity": 0.74, "findings": ["COMPLIANT", "COMPLIANT", "COMPLIANT"], "mandatory": ["COMPLIANT"], "located": 3, "locatable": 3, "qty": false, "unit": false, "warnings": 0, "persisted": []}]},
+    {"id": "clean-top", "correct": "a", "candidates": [
+      {"key": "a", "similarity": 0.88, "findings": ["COMPLIANT"], "mandatory": [], "located": 1, "locatable": 1, "qty": false, "unit": false, "warnings": 0, "persisted": []},
+      {"key": "b", "similarity": 0.4, "findings": ["COMPLIANT"], "mandatory": [], "located": 1, "locatable": 1, "qty": false, "unit": false, "warnings": 0, "persisted": []}]},
+    {"id": "unit-mismatch", "correct": "b", "candidates": [
+      {"key": "a", "similarity": 0.8, "findings": ["COMPLIANT"], "mandatory": [], "located": 0, "locatable": 1, "qty": true, "unit": true, "warnings": 2, "persisted": []},
+      {"key": "b", "similarity": 0.76, "findings": ["COMPLIANT"], "mandatory": [], "located": 1, "locatable": 1, "qty": false, "unit": false, "warnings": 0, "persisted": []}]},
+    {"id": "reviewer-rejected-spec", "correct": "b", "candidates": [
+      {"key": "a", "similarity": 0.85, "findings": [], "mandatory": [], "located": 0, "locatable": 0, "qty": false, "unit": false, "warnings": 0, "persisted": [["non_compliant", true]]},
+      {"key": "b", "similarity": 0.7, "findings": [], "mandatory": [], "located": 0, "locatable": 0, "qty": false, "unit": false, "warnings": 0, "persisted": [["compliant", true]]}]},
+    {"id": "no-attributes", "correct": "a", "candidates": [
+      {"key": "a", "similarity": 0.66, "findings": [], "mandatory": [], "located": 0, "locatable": 0, "qty": false, "unit": false, "warnings": 0, "persisted": []},
+      {"key": "b", "similarity": 0.52, "findings": [], "mandatory": [], "located": 0, "locatable": 0, "qty": false, "unit": false, "warnings": 0, "persisted": []}]},
+    {"id": "unclear-vs-compliant", "correct": "b", "candidates": [
+      {"key": "a", "similarity": 0.79, "findings": ["UNCLEAR", "UNCLEAR"], "mandatory": [], "located": 0, "locatable": 2, "qty": false, "unit": false, "warnings": 0, "persisted": []},
+      {"key": "b", "similarity": 0.73, "findings": ["COMPLIANT", "COMPLIANT"], "mandatory": [], "located": 2, "locatable": 2, "qty": false, "unit": false, "warnings": 0, "persisted": []}]},
+    {"id": "similarity-should-win", "correct": "a", "candidates": [
+      {"key": "a", "similarity": 0.92, "findings": ["COMPLIANT", "UNCLEAR"], "mandatory": [], "located": 1, "locatable": 2, "qty": false, "unit": false, "warnings": 0, "persisted": []},
+      {"key": "b", "similarity": 0.35, "findings": ["COMPLIANT", "COMPLIANT"], "mandatory": [], "located": 2, "locatable": 2, "qty": false, "unit": false, "warnings": 0, "persisted": []}]}
+  ]
+}

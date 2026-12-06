@@ -1,8 +1,8 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import {
-  Building2, Plus, Search, Pencil, PowerOff, Power,
-  ChevronLeft, ChevronRight, X, RotateCcw,
+  Plus, Search, Pencil, PowerOff, Power,
+  ChevronLeft, ChevronRight, X, RotateCcw, Users,
 } from "lucide-react";
 
 import PageHeader from "@/components/ui/page-header";
@@ -15,11 +15,13 @@ import {
   updateOrganization,
   suspendOrganization,
   activateOrganization,
+  listOrganizationMembers,
   type OrganizationKind,
   type OrganizationStatus,
   type OrganizationSummary,
   type OrganizationListResponse,
 } from "@/lib/api";
+import { useIsSuperAdmin } from "@/lib/roles";
 
 const PAGE_SIZE = 20;
 
@@ -42,6 +44,7 @@ export default function Organizations() {
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState<OrganizationSummary | null>(null);
+  const [membersOf, setMembersOf] = useState<OrganizationSummary | null>(null);
   const [confirmOpen, setConfirmOpen] = useState<LifecycleDialog | null>(null);
   const [flash, setFlash] = useState<string>("");
 
@@ -59,8 +62,8 @@ export default function Organizations() {
   const query = useQuery<OrganizationListResponse>({
     queryKey: ["admin-orgs", params],
     queryFn: ({ signal }) => listOrganizations(params, signal),
-    keepPreviousData: true,
-  } as never);
+    placeholderData: keepPreviousData,
+  });
 
   function refresh() {
     qc.invalidateQueries({ queryKey: ["admin-orgs"] });
@@ -71,6 +74,8 @@ export default function Organizations() {
     setPage(Math.max(1, Math.min(next, Math.max(1, tp))));
   }
 
+  // Admin may view organizations; only Super Admin may change them (backend-enforced).
+  const canManage = useIsSuperAdmin();
   const items = query.data?.items ?? [];
   const total = query.data?.total ?? 0;
   const totalPages = query.data?.total_pages ?? 0;
@@ -83,15 +88,17 @@ export default function Organizations() {
       <PageHeader
         kicker="PLATFORM ADMIN"
         title="Organizations"
-        standfirst="Create and manage Buyer and Supplier tenants. The Platform tenant is never shown here."
-        actions={
+        standfirst={canManage
+          ? "Create and manage Buyer and Supplier tenants. The Platform tenant is never shown here."
+          : "Buyer and Supplier tenants. Only the Super Admin can change organizations."}
+        actions={canManage ? (
           <Button
             data-testid="admin-orgs-new"
             onClick={() => setCreateOpen(true)}
           >
             <Plus className="h-4 w-4" /> New organization
           </Button>
-        }
+        ) : undefined}
       />
 
       {flash && (
@@ -246,7 +253,7 @@ export default function Organizations() {
                     >
                       <td className="py-2 pr-4 font-medium">{org.name}</td>
                       <td className="py-2 pr-4 font-mono text-[11px] text-[var(--ink-600)]">
-                        {org.id.slice(0, 8)}…
+                        {org.display_id ?? `${org.id.slice(0, 8)}…`}
                       </td>
                       <td className="py-2 pr-4 capitalize">{org.kind}</td>
                       <td className="py-2 pr-4">
@@ -256,7 +263,15 @@ export default function Organizations() {
                         {org.created_at.slice(0, 10)}
                       </td>
                       <td className="py-2 pr-4">
+                        {canManage && (
                         <div className="flex justify-end gap-1">
+                          <Button
+                            size="sm" variant="ghost"
+                            data-testid={`admin-org-members-${org.id}`}
+                            onClick={() => setMembersOf(org)}
+                          >
+                            <Users className="h-3.5 w-3.5" /> Members
+                          </Button>
                           <Button
                             size="sm" variant="ghost"
                             data-testid={`admin-org-edit-${org.id}`}
@@ -286,6 +301,7 @@ export default function Organizations() {
                             </Button>
                           )}
                         </div>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -337,6 +353,7 @@ export default function Organizations() {
         />
       )}
 
+      {membersOf && <MembersDialog org={membersOf} onClose={() => setMembersOf(null)} />}
       {editOpen && (
         <EditDialog
           org={editOpen}
@@ -659,6 +676,34 @@ function LifecycleConfirmDialog({
             {mut.isPending ? "Working…" : verb}
           </Button>
         </div>
+      </div>
+    </Dialog>
+  );
+}
+
+/** Read-only member list (Super Admin; the API refuses Admin). */
+function MembersDialog({ org, onClose }: { org: OrganizationSummary; onClose: () => void }) {
+  const q = useQuery({
+    queryKey: ["admin-org-members", org.id],
+    queryFn: ({ signal }) => listOrganizationMembers(org.id, signal),
+  });
+  return (
+    <Dialog labelledBy="org-members-title" onClose={onClose}>
+      <div className="space-y-3 p-5" data-testid="admin-org-members-dialog">
+        <h2 id="org-members-title" className="text-[15px] font-semibold">Members · {org.name}</h2>
+        {q.isLoading ? <p className="text-[13px] text-[var(--ink-600)]">Loading…</p>
+          : q.isError || !q.data ? <p role="alert" className="text-[13px] text-[var(--flag-risk,#9b2a2a)]">Could not load members.</p>
+          : q.data.length === 0 ? <p className="text-[13px] text-[var(--ink-600)]">No members.</p>
+          : (
+            <ul className="divide-y divide-[var(--rule)] text-[13px]">
+              {q.data.map((m) => (
+                <li key={`${m.user_id}-${m.role}`} className="flex justify-between gap-3 py-1.5">
+                  <span className="truncate">{m.email}</span>
+                  <span className="shrink-0 text-[var(--ink-600)]">{m.role.replaceAll("_", " ")} · {m.user_status}</span>
+                </li>
+              ))}
+            </ul>
+          )}
       </div>
     </Dialog>
   );

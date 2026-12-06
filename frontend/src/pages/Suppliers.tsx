@@ -124,7 +124,7 @@ export default function Suppliers() {
                         data-testid={`supplier-row-${s.id}`}
                       >
                         <Td className="font-mono text-[12px] text-[var(--ink-600)] tabular-nums truncate">
-                          {shortId(s.id)}
+                          {s.display_id ?? shortId(s.id)}
                         </Td>
                         <Td className="font-medium text-[var(--ink-900)] truncate" title={s.name}>
                           {s.name}

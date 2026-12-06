@@ -1,0 +1,36 @@
+{
+  "applied": false,
+  "projects": {
+    "before_null": 6,
+    "after_null": 0,
+    "rows_updated": 6,
+    "rows_skipped_already_set": 0,
+    "missing_in_db": [],
+    "conflicts": []
+  },
+  "suppliers": {
+    "before_null": 4,
+    "after_null": 0,
+    "rows_updated": 4,
+    "rows_skipped_already_set": 0,
+    "missing_in_db": [],
+    "conflicts": []
+  },
+  "documents_org": {
+    "before_null": 17,
+    "after_null": 0,
+    "rows_updated": 17,
+    "rows_skipped_already_set": 0,
+    "missing_in_db": [],
+    "conflicts": []
+  },
+  "documents_uploader": {
+    "before_null": 17,
+    "after_null": 0,
+    "rows_updated": 17,
+    "rows_skipped_already_set": 0,
+    "missing_in_db": [],
+    "conflicts": []
+  },
+  "unknown_organization_ids": []
+}

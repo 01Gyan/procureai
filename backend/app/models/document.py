@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
-from app.models.mixins import TimestampMixin
+from app.models.mixins import DisplayIdMixin, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.project import Project
@@ -30,7 +30,7 @@ class DocumentParseStatus(str, enum.Enum):
     FAILED = "failed"
 
 
-class Document(Base, TimestampMixin):
+class Document(Base, TimestampMixin, DisplayIdMixin):
     __tablename__ = "document"
 
     id: Mapped[uuid.UUID] = mapped_column(

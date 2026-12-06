@@ -73,10 +73,8 @@ def _require_supplier(db: Session, supplier_id: uuid.UUID) -> Supplier:
     return supplier
 
 
-@router.get(
-    "/projects/{project_id}/riskgraph",
-    response_model=RiskGraphResponse,
-)
+# GET /projects/{id}/riskgraph — moved to
+# app/api/read_v2.py::get_riskgraph_v2 (Phase 3.6e-06D).
 def get_riskgraph(
     project_id: uuid.UUID, db: Session = Depends(get_db),
 ) -> RiskGraphResponse:
@@ -89,10 +87,8 @@ def get_riskgraph(
     )
 
 
-@router.get(
-    "/projects/{project_id}/decisions/scores",
-    response_model=ScoresResponse,
-)
+# GET /projects/{id}/decisions/scores — moved to
+# app/api/read_v2.py::get_scores_v2 (Phase 3.6e-06D).
 def get_scores(
     project_id: uuid.UUID, db: Session = Depends(get_db),
 ) -> ScoresResponse:
@@ -114,10 +110,8 @@ def get_scores(
     )
 
 
-@router.get(
-    "/projects/{project_id}/reviews",
-    response_model=ReviewListResponse,
-)
+# GET /projects/{id}/reviews — moved to
+# app/api/read_v2.py::list_reviews_v2 (Phase 3.6e-06D).
 def list_reviews(
     project_id: uuid.UUID, db: Session = Depends(get_db),
 ) -> ReviewListResponse:
@@ -132,21 +126,8 @@ def list_reviews(
     )
 
 
-@router.post(
-    "/projects/{project_id}/suppliers/{supplier_id}/review",
-    response_model=ReviewCreateResponse,
-    status_code=status.HTTP_201_CREATED,
-    responses={
-        200: {
-            "model": ReviewCreateResponse,
-            "description": "Superseded an existing decision for this (project, supplier).",
-        },
-        201: {
-            "model": ReviewCreateResponse,
-            "description": "First decision recorded for this (project, supplier).",
-        },
-    },
-)
+# POST /projects/{id}/suppliers/{sid}/review — moved to
+# app/api/write_v2.py::submit_review_v2 (06E).
 def submit_review(
     project_id: uuid.UUID,
     supplier_id: uuid.UUID,

@@ -17,8 +17,8 @@ function jsonResponse(status: number, body: unknown): Response {
  *    - the gated admin tree (/admin)
  *    - the business home (/) — where an authenticated but wrong-role
  *      caller is bounced
- *    - the admin login (/admin/login) — where an unauthenticated caller
- *      is bounced (Step 6 will build the real page)
+ *    - the unified login (/login) — where an unauthenticated caller
+ *      is bounced
  */
 function mount(initial = "/admin") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -27,8 +27,8 @@ function mount(initial = "/admin") {
       <MemoryRouter initialEntries={[initial]}>
         <Routes>
           <Route
-            path="/admin/login"
-            element={<div data-testid="admin-login-marker">admin login</div>}
+            path="/login"
+            element={<div data-testid="admin-login-marker">login</div>}
           />
           <Route
             path="/"
@@ -81,6 +81,19 @@ describe("<AdminGate />", () => {
     expect(screen.queryByTestId("admin-login-marker")).toBeNull();
   });
 
+  it("renders children for an Admin (role === 'support_coordination_admin')", async () => {
+    mockWhoami({
+      username: "ops@example.com",
+      csrf_token: "tok",
+      shared_credential_warning: "",
+      role: "support_coordination_admin",
+      organization_id: "11111111-1111-1111-1111-111111111111",
+    });
+    mount();
+    expect(await screen.findByTestId("admin-shell")).toBeInTheDocument();
+    expect(screen.queryByTestId("business-home-marker")).toBeNull();
+  });
+
   // ---- 2–8. Role rejections → redirect to business home ------------------
 
   it.each([
@@ -107,9 +120,9 @@ describe("<AdminGate />", () => {
     expect(screen.queryByTestId("admin-login-marker")).toBeNull();
   });
 
-  // ---- 9. Unauthenticated → redirect to /admin/login ----------------------
+  // ---- 9. Unauthenticated → redirect to /login ----------------------------
 
-  it("redirects to /admin/login when /auth/me returns 401", async () => {
+  it("redirects to /login when /auth/me returns 401", async () => {
     mockWhoami({ detail: "authentication_required" }, 401);
     mount();
     expect(await screen.findByTestId("admin-login-marker")).toBeInTheDocument();

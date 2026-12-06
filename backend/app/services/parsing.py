@@ -50,6 +50,151 @@ _BOQ_COLUMNS: dict[str, tuple[float, float]] = {
     "unit": (475, 515),
 }
 
+
+# Header-row keywords for BOQ column auto-detection. Matched case-insensitively
+# against the full cell text with trailing punctuation stripped; the longest
+# alias wins so "Item Description" beats the generic "Item". Kept narrow —
+# cells that only partially look like a header (e.g. "Line Item Rate") must
+# not trigger a match.
+_BOQ_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
+    "line": ("#", "sl no", "sl. no", "sl.no", "sl", "sr no", "sr. no",
+             "s no", "s.no", "no", "serial no", "item no"),
+    "code": ("item code", "code", "sku", "material code", "catalogue code"),
+    "desc": ("description / specification", "description",
+             "item description", "particulars", "item"),
+    "qty":  ("quantity", "qty", "qnty", "required quantity"),
+    "unit": ("unit of measure", "unit", "units", "uom"),
+}
+
+
+def _match_boq_header(text: str) -> str | None:
+    """Return the canonical column for a header cell, or None."""
+    t = text.strip().lower().rstrip(".:")
+    best: tuple[str, int] | None = None
+    for canon, aliases in _BOQ_HEADER_ALIASES.items():
+        for a in aliases:
+            if t == a and (best is None or len(a) > best[1]):
+                best = (canon, len(a))
+    return best[0] if best else None
+
+
+_QUOTE_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
+    "line":  ("#", "sl no", "sl. no", "sl.no", "sr no", "s no", "s.no",
+              "no", "serial no", "item no", "boq line", "line no"),
+    "desc":  ("item description", "description", "particulars", "item"),
+    "qty":   ("qty", "quantity", "qnty", "required quantity"),
+    "unit":  ("unit", "units", "uom", "unit of measure"),
+    "price": ("unit price", "price", "rate", "unit rate"),
+    "total": ("line total", "total", "amount", "line amount", "total amount"),
+    "lead":  ("lead time", "lead", "delivery", "lead time (weeks)"),
+    "warr":  ("warranty", "warr", "warranty months", "warranty (months)"),
+    "notes": ("supplier response", "supplier response / notes",
+              "notes", "remarks", "response"),
+}
+
+
+# Parenthetical ISO-4217-ish currency hint inside a price header, e.g. "Unit Price (BTN)".
+_PRICE_HEADER_CURRENCY_RE = re.compile(r"\(([A-Z]{3})\)")
+
+
+def _match_quote_header(text: str) -> str | None:
+    """Return the canonical quotation column for a header cell, or None.
+
+    Strips a parenthetical suffix first so ``Unit Price (BTN)`` and
+    ``Line Total (BTN)`` still match ``unit price`` / ``line total``.
+    Compared case-insensitively against the alias list; the longest alias
+    wins so ``item description`` beats the generic ``item``.
+    """
+    t = re.sub(r"\([^)]*\)", "", text).strip().lower().rstrip(".:")
+    t = re.sub(r"\s+", " ", t)
+    best: tuple[str, int] | None = None
+    for canon, aliases in _QUOTE_HEADER_ALIASES.items():
+        for a in aliases:
+            if t == a and (best is None or len(a) > best[1]):
+                best = (canon, len(a))
+    return best[0] if best else None
+
+
+def _detect_quote_columns(
+    spans: list["_Span"],
+) -> tuple[dict[str, tuple[float, float]] | None, str | None]:
+    """Derive quote column x-ranges from the PDF's own header row.
+
+    Mirrors ``_detect_boq_columns`` but requires the full priced-row quintet
+    ``{line, desc, qty, unit, price}`` so price extraction can run. The
+    price-column header may embed a parenthetical currency hint
+    (``Unit Price (BTN)``); that hint is returned alongside the columns and
+    used as a currency fallback when the quotation header line omits
+    ``Currency:``.
+
+    Returns ``(None, None)`` when no suitable header row is found; callers
+    fall back to the synthetic-template ``_QUOTE_COLUMNS`` layout.
+    """
+    page1 = [s for s in spans if s.page_no == 1]
+    by_y: dict[int, list[_Span]] = {}
+    for s in page1:
+        by_y.setdefault(round(s.y0), []).append(s)
+
+    for y in sorted(by_y):
+        row = sorted(by_y[y], key=lambda s: s.x0)
+        matched: dict[str, _Span] = {}
+        for sp in row:
+            canon = _match_quote_header(sp.text)
+            if canon and canon not in matched:
+                matched[canon] = sp
+        if {"line", "desc", "qty", "unit", "price"} <= matched.keys():
+            ordered = sorted(matched.items(), key=lambda kv: kv[1].x0)
+            cols: dict[str, tuple[float, float]] = {}
+            for i, (name, sp) in enumerate(ordered):
+                lo = 0.0 if i == 0 else sp.x0
+                hi = ordered[i + 1][1].x0 if i + 1 < len(ordered) else float("inf")
+                cols[name] = (lo, hi)
+            price_header = matched["price"].text
+            m = _PRICE_HEADER_CURRENCY_RE.search(price_header)
+            header_currency = m.group(1) if m else None
+            return cols, header_currency
+    return None, None
+
+
+def _detect_boq_columns(
+    spans: list["_Span"],
+) -> dict[str, tuple[float, float]] | None:
+    """Derive column x-ranges from the PDF's own header row.
+
+    Looks on page 1 for a row of spans whose texts look like column headers
+    (``#`` + ``DESCRIPTION`` + ``QTY`` + ``UNIT`` is the minimum, ``CODE``
+    optional). Column bounds run from each header's x0 to the next header's
+    x0 — the first column extends left to 0 so wrapped line numbers are not
+    missed, the last extends right to +∞. ``line`` is required because row
+    boundaries are anchored on line-number cells.
+
+    Returns None when no header row is found; callers fall back to the
+    synthetic-template layout that existing tests cover.
+    """
+    page1 = [s for s in spans if s.page_no == 1]
+    by_y: dict[int, list[_Span]] = {}
+    for s in page1:
+        by_y.setdefault(round(s.y0), []).append(s)
+
+    for y in sorted(by_y):
+        row = sorted(by_y[y], key=lambda s: s.x0)
+        matched: dict[str, _Span] = {}
+        for sp in row:
+            canon = _match_boq_header(sp.text)
+            if canon and canon not in matched:
+                matched[canon] = sp
+        # Row-boundary discovery needs a ``line`` cell; ``qty``/``unit``/``desc``
+        # are needed to produce priced rows at all.
+        if {"line", "desc", "qty", "unit"} <= matched.keys():
+            ordered = sorted(matched.items(), key=lambda kv: kv[1].x0)
+            cols: dict[str, tuple[float, float]] = {}
+            for i, (name, sp) in enumerate(ordered):
+                lo = 0.0 if i == 0 else sp.x0
+                hi = ordered[i + 1][1].x0 if i + 1 < len(ordered) else float("inf")
+                cols[name] = (lo, hi)
+            return cols
+    return None
+
 # Units we recognise as standard for electrical procurement. Anything else
 # triggers a `non_standard_unit:<unit>` warning for human review. This is not
 # an exhaustive catalogue — extend deliberately when a real sample demands it.
@@ -156,6 +301,9 @@ class ParseQuoteResult:
     currency: str | None
     tax_pct: Decimal | None
     doc_warnings: list[str]
+    # Raw date string (not parsed to a date type — formats vary by supplier).
+    # Default keeps every other caller's constructor call non-breaking.
+    quotation_date: str | None = None
 
 
 # --- Core span collection + row discovery --------------------------------------
@@ -243,12 +391,82 @@ def _collect_row(
 # --- Field converters ---------------------------------------------------------
 
 
+# BoqItem.item_code is VARCHAR(100) in Postgres — anything longer is paragraph
+# text or a wrapped URL that landed in the code x-band, not a real SKU.
+_ITEM_CODE_MAX_LEN = 100
+_URL_SUBSTRINGS = ("http://", "https://", "www.")
+_SENTENCE_MARKERS = (". ", "? ", "! ")
+
+
+def _validate_item_code(code: str) -> tuple[str | None, str | None]:
+    """Return (validated_code, warning_tag).
+
+    A valid code is a short, token-shaped identifier. Multi-word paragraph
+    text, URLs and sentence fragments landing in the code x-band are rejected
+    — the BOQ row is kept, item_code is set to None, and a warning tag records
+    the reason. Legitimate codes containing spaces (e.g. ``MCB 63A``,
+    ``Cable 2.5mm``) pass through unchanged.
+    """
+    s = (code or "").strip()
+    if not s:
+        return None, None
+    if len(s) > _ITEM_CODE_MAX_LEN:
+        return None, f"item_code_discarded_too_long:{len(s)}"
+    low = s.lower()
+    if any(m in low for m in _URL_SUBSTRINGS):
+        return None, "item_code_looks_like_url"
+    if any(m in s for m in _SENTENCE_MARKERS):
+        return None, "item_code_looks_like_sentence"
+    if "\n" in s:
+        return None, "item_code_contains_newline"
+    return s, None
+
+
 def _parse_decimal(text: str) -> Decimal | None:
     cleaned = text.replace(",", "").replace("INR", "").replace("₹", "").strip()
     try:
         return Decimal(cleaned)
     except (InvalidOperation, ValueError):
         return None
+
+
+# Leading standalone number at the start of a QTY cell. Accepts ints, decimals
+# and comma-grouped thousands ("6", "6.5", "1,234", "1,234.56"); the number
+# must be followed by whitespace or end of string so a token like "6mm" (part
+# of a description that leaked) does NOT match.
+_QTY_LEADING_RE = re.compile(r"^\s*([0-9][0-9,]*(?:\.[0-9]+)?)(?=\s|$)")
+
+
+def _parse_boq_qty_cell(text: str) -> tuple[Decimal | None, str | None]:
+    """Extract a quantity from a BOQ row's QTY-column text.
+
+    The column is already isolated by x-coordinate (``_detect_boq_columns``);
+    this function only parses the text found inside it.
+
+    Priority:
+      1. The whole cell parses as one Decimal — the normal case. Returns
+         ``(value, None)``.
+      2. The cell starts with a standalone number followed by amendment /
+         narrative text (e.g. ``"6 Revised and final quantity stated as 6."``).
+         The leading number is used and a ``quantity_cell_has_trailing_text``
+         warning is attached so reviewers can see what was discarded. The
+         trailing text itself is never substituted for the quantity.
+      3. No usable leading number — returns ``(None, "non_numeric_quantity:...")``.
+
+    Empty / whitespace-only input returns ``(None, "missing_quantity")``.
+    """
+    s = (text or "").strip()
+    if not s:
+        return None, "missing_quantity"
+    strict = _parse_decimal(s)
+    if strict is not None:
+        return strict, None
+    m = _QTY_LEADING_RE.match(s)
+    if m:
+        leading = _parse_decimal(m.group(1))
+        if leading is not None:
+            return leading, "quantity_cell_has_trailing_text"
+    return None, f"non_numeric_quantity:{s}"
 
 
 _LEAD_RE = re.compile(r"\s*(\d+)\s*w", re.I)
@@ -344,30 +562,61 @@ def _extract_supplier_name(spans: list[_Span]) -> str | None:
     return name or None
 
 
+_QUOTE_REF_RE = re.compile(r"quotation\s*ref\s*[:\-]\s*(.+)", re.I)
+_DATE_RE = re.compile(
+    # 06-Dec-2026 / 06 Dec 2026 / 2026-12-06 / 06/12/2026 / 6 December 2026
+    r"(?:\d{1,2}[\s\-/][A-Za-z]{3,9}[\s\-/]\d{2,4}"
+    r"|\d{4}-\d{2}-\d{2}"
+    r"|\d{1,2}[\-/]\d{1,2}[\-/]\d{2,4})"
+)
+
+
 def _extract_quote_header_meta(spans: list[_Span]) -> dict[str, Any]:
+    """Extract header metadata (ref/currency/tax/date/boq-ref).
+
+    Comparisons are case-insensitive — supplier templates vary between
+    "QUOTATION REF:" (synthetic all-caps) and "Quotation Ref:" (mixed case).
+    A "Currency:" value is accepted either on a pipe-delimited header line or
+    on a standalone line of its own.
+    """
     meta: dict[str, Any] = {
-        "quotation_ref": None, "currency": None, "tax_rate": None, "boq_ref": None,
+        "quotation_ref": None, "currency": None, "tax_rate": None,
+        "boq_ref": None, "quotation_date": None,
     }
     for s in spans:
         # Headers sit at the top of page 1 only.
         if s.page_no != 1 or s.y0 > 180:
             continue
         txt = s.text
-        if "QUOTATION REF:" in txt:
-            meta["quotation_ref"] = txt.split("QUOTATION REF:", 1)[1].strip() or None
-        if "BOQ ref:" in txt or "Currency:" in txt or "Tax:" in txt:
+        low = txt.lower()
+
+        if meta["quotation_ref"] is None:
+            m = _QUOTE_REF_RE.search(txt)
+            if m:
+                # Strip any trailing pipe-delimited metadata that landed on
+                # the same span (defensive — most layouts keep it separate).
+                meta["quotation_ref"] = m.group(1).split("|", 1)[0].strip() or None
+
+        if "boq ref:" in low or "currency:" in low or "tax:" in low:
             for part in [p.strip() for p in txt.split("|")]:
-                if part.startswith("BOQ ref:"):
-                    meta["boq_ref"] = part[len("BOQ ref:"):].strip() or None
-                elif part.startswith("Currency:"):
-                    meta["currency"] = part[len("Currency:"):].strip() or None
-                elif part.startswith("Tax:"):
+                lp = part.lower()
+                if lp.startswith("boq ref:"):
+                    meta["boq_ref"] = part[len("boq ref:"):].strip() or None
+                elif lp.startswith("currency:"):
+                    meta["currency"] = part[len("currency:"):].strip() or None
+                elif lp.startswith("tax:"):
                     m = _TAX_RE.search(part)
                     if m:
                         try:
                             meta["tax_rate"] = Decimal(m.group(1))
                         except InvalidOperation:
                             pass
+
+        if meta["quotation_date"] is None and "date" in low:
+            m = _DATE_RE.search(txt)
+            if m:
+                meta["quotation_date"] = m.group(0)
+
     return meta
 
 
@@ -395,11 +644,21 @@ def parse_quotation(pdf_path: Path) -> ParseQuoteResult:
 
     meta = _extract_quote_header_meta(spans)
     supplier_name_raw = _extract_supplier_name(spans)
-    rows = _find_row_boundaries(spans, _QUOTE_COLUMNS)
+
+    # Prefer header-driven columns so real buyer PDFs with a different grid
+    # (e.g. "BOQ Line | Item Description | Qty | Unit | Unit Price (BTN) |
+    # Line Total (BTN) | Supplier Response / Notes") parse correctly. Fall
+    # back to the synthetic layout so existing coverage stays green.
+    detected_cols, header_currency = _detect_quote_columns(spans)
+    cols = detected_cols or _QUOTE_COLUMNS
+    if meta.get("currency") is None and header_currency:
+        meta["currency"] = header_currency
+
+    rows = _find_row_boundaries(spans, cols)
     items: list[ParsedQuoteItem] = []
 
     for (page_no, y_start, y_end, line_no) in rows:
-        by_col = _collect_row(spans, page_no, y_start, y_end, _QUOTE_COLUMNS)
+        by_col = _collect_row(spans, page_no, y_start, y_end, cols)
         warnings: list[str] = []
 
         # Description / specification / exclusion
@@ -434,21 +693,22 @@ def parse_quotation(pdf_path: Path) -> ParseQuoteResult:
             warnings.append(f"non_standard_unit:{unit}")
 
         # Price + currency + discount
-        unit_price, currency_cell, discount_pct = _parse_price_cell(by_col["price"])
-        if not by_col["price"]:
+        price_spans = by_col["price"]
+        unit_price, currency_cell, discount_pct = _parse_price_cell(price_spans)
+        if not price_spans:
             warnings.append("missing_price")
         elif unit_price is None:
-            raw = " ".join(s.text for s in by_col["price"])
+            raw = " ".join(s.text for s in price_spans)
             warnings.append(f"non_numeric_price:{raw}")
         currency = currency_cell or meta.get("currency")
 
-        # Lead time + warranty
-        lead_text = " ".join(s.text for s in by_col["lead"]).strip()
+        # Lead time + warranty — both optional in header-driven layouts.
+        lead_text = " ".join(s.text for s in by_col.get("lead", [])).strip()
         lead_time_weeks = _parse_lead_weeks(lead_text) if lead_text else None
         if lead_text and lead_time_weeks is None:
             warnings.append(f"non_numeric_lead:{lead_text}")
 
-        warr_text = " ".join(s.text for s in by_col["warr"]).strip()
+        warr_text = " ".join(s.text for s in by_col.get("warr", [])).strip()
         warranty_months = _parse_warr_months(warr_text) if warr_text else None
         if warr_text and warranty_months is None:
             warnings.append(f"non_numeric_warranty:{warr_text}")
@@ -461,7 +721,7 @@ def parse_quotation(pdf_path: Path) -> ParseQuoteResult:
         source_ref = {
             "page_no": page_no,
             "line_no": line_no,
-            "raw_text": _row_raw_text(by_col, list(_QUOTE_COLUMNS)),
+            "raw_text": _row_raw_text(by_col, list(cols)),
         }
 
         items.append(ParsedQuoteItem(
@@ -499,6 +759,7 @@ def parse_quotation(pdf_path: Path) -> ParseQuoteResult:
         currency=meta.get("currency"),
         tax_pct=meta.get("tax_rate"),
         doc_warnings=doc_warnings,
+        quotation_date=meta.get("quotation_date"),
     )
 
 
@@ -513,14 +774,30 @@ def parse_boq(pdf_path: Path) -> ParseBoqResult:
     finally:
         pdf_doc.close()
 
-    rows = _find_row_boundaries(spans, _BOQ_COLUMNS)
+    # Prefer column bounds derived from the PDF's own header row — hardcoded
+    # x-bands only match the synthetic template. Real buyer BOQs vary and
+    # the synthetic layout can push unrelated text (e.g. a Department name)
+    # into the ``code`` x-band and leave ``qty`` empty. Fall back to the
+    # synthetic layout so existing coverage stays green.
+    cols = _detect_boq_columns(spans) or _BOQ_COLUMNS
+    has_code_col = "code" in cols
+
+    rows = _find_row_boundaries(spans, cols)
     items: list[ParsedBoqItem] = []
 
     for (page_no, y_start, y_end, line_no) in rows:
-        by_col = _collect_row(spans, page_no, y_start, y_end, _BOQ_COLUMNS)
+        by_col = _collect_row(spans, page_no, y_start, y_end, cols)
         warnings: list[str] = []
 
-        item_code = (" ".join(s.text for s in by_col["code"]).strip() or None)
+        item_code: str | None = None
+        if has_code_col:
+            item_code_raw = (
+                " ".join(s.text for s in by_col.get("code", [])).strip() or None
+            )
+            if item_code_raw is not None:
+                item_code, code_warn = _validate_item_code(item_code_raw)
+                if code_warn:
+                    warnings.append(code_warn)
 
         desc_spans = by_col["desc"]
         description = desc_spans[0].text if desc_spans else None
@@ -529,11 +806,9 @@ def parse_boq(pdf_path: Path) -> ParseBoqResult:
             warnings.append("missing_description")
 
         qty_text = " ".join(s.text for s in by_col["qty"]).strip()
-        quantity = _parse_decimal(qty_text) if qty_text else None
-        if not qty_text:
-            warnings.append("missing_quantity")
-        elif quantity is None:
-            warnings.append(f"non_numeric_quantity:{qty_text}")
+        quantity, qty_warn = _parse_boq_qty_cell(qty_text)
+        if qty_warn:
+            warnings.append(qty_warn)
 
         unit_text = " ".join(s.text for s in by_col["unit"]).strip()
         unit = unit_text or None
@@ -545,7 +820,7 @@ def parse_boq(pdf_path: Path) -> ParseBoqResult:
         source_ref = {
             "page_no": page_no,
             "line_no": line_no,
-            "raw_text": _row_raw_text(by_col, list(_BOQ_COLUMNS)),
+            "raw_text": _row_raw_text(by_col, list(cols)),
         }
 
         items.append(ParsedBoqItem(

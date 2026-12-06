@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from sqlalchemy import delete as sa_delete
+from sqlalchemy import exc as sa_exc
 from sqlalchemy import select
 
 from app.db.session import get_db
@@ -29,6 +30,7 @@ from app.services.extraction import (
     ExtractionError,
     extract_pdf_text,
 )
+from app.services.ocr import engine_tag, ocr_pdf, ocr_status
 from app.services.parsing import (
     ParseError,
     ParseBoqResult,
@@ -66,35 +68,10 @@ def _require_stored_file(store: DocumentStore, doc: Document):
     return path
 
 
-@router.post("", response_model=DocumentRead, status_code=status.HTTP_201_CREATED)
-def upload_document(
-    project_id: uuid.UUID = Form(...),
-    type: DocumentType = Form(...),
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    store: DocumentStore = Depends(get_document_store),
-) -> Document:
-    if db.get(Project, project_id) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project {project_id} not found.",
-        )
-    try:
-        stored = store.save(file)
-    except DocumentStorageError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.message)
-
-    document = Document(
-        project_id=project_id,
-        type=type.value,
-        filename=stored.original_filename,
-        storage_ref=stored.storage_ref,
-        parse_status=DocumentParseStatus.PENDING.value,
-    )
-    db.add(document)
-    db.commit()
-    db.refresh(document)
-    return document
+# POST /documents — moved to app/api/write_v2.py::upload_document_v2 as part
+# of Phase 3.6e Step 4. The V2 replacement stamps organization_id from the
+# parent project and uploader_organization_id from the authenticated
+# TenantContext; cross-tenant uploads are rejected with a generic 403.
 
 
 def _save_extraction_result(
@@ -116,11 +93,7 @@ def _save_extraction_result(
     db.refresh(doc)
 
 
-@router.post(
-    "/{document_id}/extract",
-    response_model=DocumentExtractResult,
-    tags=["documents"],
-)
+# POST /documents/{id}/extract — moved to app/api/write_v2.py::extract_document_v2 (06E).
 def extract_document(
     document_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -245,6 +218,31 @@ def extract_document(
         result = extract_pdf_text(file_path)
     except ExtractionError as exc:
         reason = str(exc)
+        ocr_meta: dict[str, object] = {}
+        if reason == "no_text_layer":
+            # T29: scanned PDF → local OCR when Tesseract data is installed.
+            available, why = ocr_status()
+            ocr_meta = {"ocr_required": True, "ocr_available": available}
+            if not available:
+                ocr_meta["ocr_unavailable_reason"] = why
+            else:
+                try:
+                    ocr = ocr_pdf(file_path)
+                except Exception as ocr_exc:  # noqa: BLE001 — OCR failure keeps the original reason
+                    ocr_meta["ocr_error"] = ocr_exc.__class__.__name__
+                else:
+                    if ocr.chars > 0:
+                        _save_extraction_result(
+                            db, doc,
+                            parse_status=DocumentParseStatus.PARSED.value,
+                            extracted={**ocr.to_json(engine=engine_tag()), "extracted_at": now_iso,
+                                       "extractor": engine_tag()},
+                        )
+                        return DocumentExtractResult(
+                            id=doc.id, parse_status=doc.parse_status, page_count=ocr.page_count,
+                            chars_extracted=ocr.chars, extraction_error=None,
+                        )
+                    ocr_meta["ocr_attempted"] = True
         _save_extraction_result(
             db, doc,
             parse_status=DocumentParseStatus.FAILED.value,
@@ -252,6 +250,7 @@ def extract_document(
                 "error": reason,
                 "extracted_at": now_iso,
                 "extractor": extractor_tag,
+                **ocr_meta,
             },
         )
         return DocumentExtractResult(
@@ -298,24 +297,60 @@ def extract_document(
     )
 
 
+# Must match the DB column lengths in app/models/boq_item.py — any value
+# longer than these is paragraph text that slipped past the per-format
+# parser, not a legitimate SKU / unit. We null the field and flag the row
+# rather than let the insert blow up with StringDataRightTruncation.
+_BOQ_ITEM_CODE_MAX_LEN = 100
+_BOQ_UNIT_MAX_LEN = 32
+
+
+def _sanitize_boq_field(
+    value: str | None, max_len: int, warning_tag: str, warnings: list[str],
+) -> str | None:
+    if value is None:
+        return None
+    if len(value) <= max_len:
+        return value
+    warnings.append(f"{warning_tag}:{len(value)}")
+    return None
+
+
 def _persist_boq_items(db: Session, doc: Document, result: ParseBoqResult) -> int:
     # Idempotent: wipe this document's prior items before inserting new ones,
     # scoped to `source_document_id` only. No other data is touched.
     db.execute(sa_delete(BoqItem).where(BoqItem.source_document_id == doc.id))
     for item in result.items:
+        row_warnings = list(item.warnings or [])
+        safe_code = _sanitize_boq_field(
+            item.item_code, _BOQ_ITEM_CODE_MAX_LEN,
+            "item_code_discarded_too_long", row_warnings,
+        )
+        safe_unit = _sanitize_boq_field(
+            item.unit, _BOQ_UNIT_MAX_LEN,
+            "unit_discarded_too_long", row_warnings,
+        )
         db.add(BoqItem(
             project_id=doc.project_id,
             source_document_id=doc.id,
             line_no=item.line_no,
-            item_code=item.item_code,
+            item_code=safe_code,
             description=item.description,
             specification=item.specification,
             quantity=item.quantity,
-            unit=item.unit,
-            source_ref=item.source_ref,
-            warnings=item.warnings or None,
+            unit=safe_unit,
+            source_ref=item.source_ref,  # raw_text / cells preserved as-is
+            warnings=row_warnings or None,
         ))
-    db.commit()
+    try:
+        db.commit()
+    except sa_exc.DataError:
+        # Last-resort guard: if some other column still overflows (schema
+        # drift), roll back so the document's prior rows are preserved and
+        # no partial state is left behind. The endpoint translates the
+        # exception into a 422 for the client.
+        db.rollback()
+        raise
     return len(result.items)
 
 
@@ -391,15 +426,7 @@ def _match_supplier_by_normalized_name(
     return None, f"ambiguous_supplier_match:{len(matches)}_candidates_for:{raw_name}"
 
 
-@router.delete(
-    "/{document_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    tags=["documents"],
-    responses={
-        204: {"description": "Document and its on-disk file deleted."},
-        404: {"description": "Document not found."},
-    },
-)
+# DELETE /documents/{id} — moved to app/api/write_v2.py::delete_document_v2 (06E).
 def delete_document(
     document_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -444,11 +471,8 @@ def delete_document(
     return None
 
 
-@router.post(
-    "/{document_id}/parse-items",
-    response_model=ParseItemsResult,
-    tags=["documents"],
-)
+# POST /documents/{id}/parse-items — moved to
+# app/api/write_v2.py::parse_document_items_v2 (06E).
 def parse_document_items(
     document_id: uuid.UUID,
     db: Session = Depends(get_db),
@@ -540,19 +564,20 @@ def parse_document_items(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"parse_failed:{exc}",
         )
+    except sa_exc.DataError:
+        # A row survived parser validation but still overflowed a DB column
+        # (schema drift or a new column added without an update to the
+        # persistence-boundary guards). `_persist_boq_items` has already
+        # rolled back, so no partial rows are left on this document.
+        # Never surface raw SQL / parameters / tracebacks to the client.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="persist_failed:value_exceeds_column_length",
+        )
 
 
-@router.post(
-    "/{document_id}/supplier",
-    response_model=LinkSupplierResult,
-    tags=["documents"],
-    responses={
-        200: {"description": "Supplier linked; every QuoteItem for the document now carries supplier_id."},
-        400: {"description": "Supplier not found, or document is not a quotation/RFQ."},
-        404: {"description": "Document not found."},
-        409: {"description": "Document has no parsed quote items to link."},
-    },
-)
+# POST /documents/{id}/supplier — moved to
+# app/api/write_v2.py::link_document_supplier_v2 (06E).
 def link_document_supplier(
     document_id: uuid.UUID,
     payload: LinkSupplierInput,

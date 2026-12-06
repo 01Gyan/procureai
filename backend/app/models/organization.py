@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.models.mixins import TimestampMixin
+from app.models.mixins import DisplayIdMixin, TimestampMixin
 
 
 class OrganizationKind(str, enum.Enum):
@@ -27,7 +27,7 @@ class OrganizationStatus(str, enum.Enum):
     PENDING = "pending"
 
 
-class Organization(Base, TimestampMixin):
+class Organization(Base, TimestampMixin, DisplayIdMixin):
     __tablename__ = "organization"
     __table_args__ = (
         CheckConstraint(

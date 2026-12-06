@@ -21,8 +21,8 @@ from app.models.quote_item import QuoteItem
 from app.models.supplier import Supplier
 
 
-def _scaffold(db, *, n_suppliers: int, prices, currencies, units, provisional_flag=False):
-    p = Project(name="Peer stats", status="draft")
+def _scaffold(db, *, n_suppliers: int, prices, currencies, units, provisional_flag=False, org_id=None):
+    p = Project(name="Peer stats", status="draft", organization_id=org_id)
     db.add(p)
     db.flush()
     bd = Document(
@@ -79,7 +79,7 @@ def _scaffold(db, *, n_suppliers: int, prices, currencies, units, provisional_fl
     return {"project": p, "boq": boq, "quotes": quotes, "flag": flag}
 
 
-def test_peer_median_computed_across_same_currency_and_unit(client, db_session):
+def test_peer_median_computed_across_same_currency_and_unit(v2_buyer_client, db_session):
     """4 quotes, all USD/m. Flag on supplier 0 (price 100) → peer median
     over the other three (200, 300, 400) = 300."""
     s = _scaffold(
@@ -88,9 +88,10 @@ def test_peer_median_computed_across_same_currency_and_unit(client, db_session):
         prices=[Decimal("100"), Decimal("200"), Decimal("300"), Decimal("400")],
         currencies=["USD"] * 4,
         units=["m"] * 4,
+        org_id=v2_buyer_client.buyer_org_id,
     )
     db_session.flush()
-    r = client.get(f"/projects/{s['project'].id}/anomaly-flags")
+    r = v2_buyer_client.get(f"/projects/{s['project'].id}/anomaly-flags")
     assert r.status_code == 200, r.text
     flags = r.json()["flags"]
     assert len(flags) == 1
@@ -102,7 +103,7 @@ def test_peer_median_computed_across_same_currency_and_unit(client, db_session):
     assert Decimal(f["peer_median_price"]) == Decimal("300")
 
 
-def test_peer_stats_exclude_different_currency_and_unit(client, db_session):
+def test_peer_stats_exclude_different_currency_and_unit(v2_buyer_client, db_session):
     """4 quotes: USD/m, USD/m, EUR/m, USD/coil. Flag on USD/m (price 100);
     only the second USD/m (price 200) is a comparable peer → count 1 →
     peer_median_price None (honest "insufficient peers")."""
@@ -112,9 +113,10 @@ def test_peer_stats_exclude_different_currency_and_unit(client, db_session):
         prices=[Decimal("100"), Decimal("200"), Decimal("250"), Decimal("280")],
         currencies=["USD", "USD", "EUR", "USD"],
         units=["m", "m", "m", "coil"],
+        org_id=v2_buyer_client.buyer_org_id,
     )
     db_session.flush()
-    r = client.get(f"/projects/{s['project'].id}/anomaly-flags")
+    r = v2_buyer_client.get(f"/projects/{s['project'].id}/anomaly-flags")
     assert r.status_code == 200
     f = r.json()["flags"][0]
     assert f["currency"] == "USD"
@@ -122,7 +124,7 @@ def test_peer_stats_exclude_different_currency_and_unit(client, db_session):
     assert f["peer_median_price"] is None
 
 
-def test_peer_stats_handle_unit_mismatch_on_match_row(client, db_session):
+def test_peer_stats_handle_unit_mismatch_on_match_row(v2_buyer_client, db_session):
     """Flag quote has 2 same-currency-same-unit peers but one of them is
     linked by an ItemMatch with ``unit_mismatch=True`` and must be
     excluded. Resulting peer_count=1 → median None."""
@@ -132,6 +134,7 @@ def test_peer_stats_handle_unit_mismatch_on_match_row(client, db_session):
         prices=[Decimal("100"), Decimal("200"), Decimal("300")],
         currencies=["USD"] * 3,
         units=["m"] * 3,
+        org_id=v2_buyer_client.buyer_org_id,
     )
     # Mark the third match as unit_mismatch — that peer must disappear.
     third_match = db_session.scalars(
@@ -142,14 +145,14 @@ def test_peer_stats_handle_unit_mismatch_on_match_row(client, db_session):
     third_match.unit_mismatch = True
     db_session.flush()
 
-    r = client.get(f"/projects/{s['project'].id}/anomaly-flags")
+    r = v2_buyer_client.get(f"/projects/{s['project'].id}/anomaly-flags")
     assert r.status_code == 200
     f = r.json()["flags"][0]
     assert f["peer_price_count"] == 1
     assert f["peer_median_price"] is None
 
 
-def test_provisional_flag_also_considers_suggested_peers(client, db_session):
+def test_provisional_flag_also_considers_suggested_peers(v2_buyer_client, db_session):
     """Non-provisional flag ignores suggested peers; provisional flag
     includes them. Built with mixed statuses to check both cases."""
     # Two confirmed USD/m peers at 200 and 400 → median 300. Add a
@@ -161,6 +164,7 @@ def test_provisional_flag_also_considers_suggested_peers(client, db_session):
         prices=[Decimal("100"), Decimal("200"), Decimal("400"), Decimal("1000")],
         currencies=["USD"] * 4,
         units=["m"] * 4,
+        org_id=v2_buyer_client.buyer_org_id,
     )
     fourth_match = db_session.scalars(
         __import__("sqlalchemy").select(ItemMatch).where(
@@ -170,7 +174,7 @@ def test_provisional_flag_also_considers_suggested_peers(client, db_session):
     fourth_match.status = "suggested"
     db_session.flush()
 
-    r = client.get(f"/projects/{s['project'].id}/anomaly-flags")
+    r = v2_buyer_client.get(f"/projects/{s['project'].id}/anomaly-flags")
     assert r.status_code == 200
     f = r.json()["flags"][0]
     # Non-provisional: suggested peer excluded.
@@ -186,7 +190,7 @@ def test_provisional_flag_also_considers_suggested_peers(client, db_session):
     ).one()
     af.provisional = True
     db_session.flush()
-    r = client.get(f"/projects/{s['project'].id}/anomaly-flags")
+    r = v2_buyer_client.get(f"/projects/{s['project'].id}/anomaly-flags")
     f = r.json()["flags"][0]
     assert f["provisional"] is True
     assert f["peer_price_count"] == 3

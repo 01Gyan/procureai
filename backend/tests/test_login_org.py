@@ -427,12 +427,16 @@ def test_15_rate_limit_429_and_reset_on_successful_login(
     assert r.json() == {"detail": "too_many_attempts"}
 
 
-# ---------- 16. V2 session rejected on business routes --------------------
+# ---------- 16. V2 session now passes every business route ---------------
 
 
-def test_16_v2_session_rejected_on_business_route(
+def test_16_v2_session_passes_v2_business_route(
     anonymous_client, db_session,
 ):
+    """After Phase 3.6e-06E every business route runs under
+    ``require_v2_tenant_scope``. A fresh V2 cookie must authenticate and
+    then fall through to tenant-ownership (404 on an unknown project id in
+    the caller's tenant — never 401)."""
     user = _mk_user(db_session)
     org = _mk_org(db_session)
     _mk_membership(db_session, user=user, organization=org)
@@ -441,9 +445,8 @@ def test_16_v2_session_rejected_on_business_route(
     assert r.status_code == 200
     assert anonymous_client.cookies.get(SESSION_COOKIE)
 
-    # V1-only require_session must reject this V2 cookie.
-    r = anonymous_client.get("/projects")
-    assert r.status_code == 401
+    r = anonymous_client.delete(f"/projects/{uuid.uuid4()}")
+    assert r.status_code == 404
 
 
 # ---------- 17a. Legacy /auth/login regression ----------------------------

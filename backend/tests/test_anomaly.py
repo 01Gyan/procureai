@@ -24,31 +24,31 @@ PDF_DIR = DATASET_DIR / "pdf"
 # ---- Setup -------------------------------------------------------------------
 
 
-def _create_project(client, name: str) -> dict:
-    r = client.post("/projects", json={"name": name})
+def _create_project(v2_buyer_client, name: str) -> dict:
+    r = v2_buyer_client.post("/projects", json={"name": name})
     assert r.status_code == 201
     return r.json()
 
 
-def _upload_extract_parse(client, project_id: str, filename: str, doc_type: str) -> None:
+def _upload_extract_parse(client, v2_buyer_client, project_id: str, filename: str, doc_type: str) -> None:
     pdf_bytes = (PDF_DIR / filename).read_bytes()
-    up = client.post(
+    up = v2_buyer_client.post(
         "/documents",
         data={"project_id": project_id, "type": doc_type},
         files={"file": (filename, pdf_bytes, "application/pdf")},
     )
     assert up.status_code == 201
     doc_id = up.json()["id"]
-    assert client.post(f"/documents/{doc_id}/extract").status_code == 200
-    assert client.post(f"/documents/{doc_id}/parse-items").status_code == 200
+    assert v2_buyer_client.post(f"/documents/{doc_id}/extract").status_code == 200
+    assert v2_buyer_client.post(f"/documents/{doc_id}/parse-items").status_code == 200
 
 
-def _prepare(client, db_session, name: str, quotations: list[str]) -> dict:
-    proj = _create_project(client, name)
-    _upload_extract_parse(client, proj["id"], "boq.pdf", "boq")
+def _prepare(client, v2_buyer_client, db_session, name: str, quotations: list[str]) -> dict:
+    proj = _create_project(v2_buyer_client, name)
+    _upload_extract_parse(client, v2_buyer_client, proj["id"], "boq.pdf", "boq")
     for q in quotations:
-        _upload_extract_parse(client, proj["id"], q, "quotation")
-    sug = client.post(
+        _upload_extract_parse(client, v2_buyer_client, proj["id"], q, "quotation")
+    sug = v2_buyer_client.post(
         f"/projects/{proj['id']}/matches/suggest", json={"top_k": 3},
     )
     assert sug.status_code == 200
@@ -56,7 +56,7 @@ def _prepare(client, db_session, name: str, quotations: list[str]) -> dict:
 
 
 def _confirm_line_parity_match(
-    client, db_session, project_id: str, boq_code: str, quotation_ref_prefix: str,
+    client, v2_buyer_client, db_session, project_id: str, boq_code: str, quotation_ref_prefix: str,
 ) -> str:
     boq = db_session.scalar(
         select(BoqItem)
@@ -79,7 +79,7 @@ def _confirm_line_parity_match(
             body = {"reviewer": "Gyan"}
             if m.unit_mismatch:
                 body["acknowledge_unit_mismatch"] = True
-            r = client.post(f"/matches/{m.id}/confirm", json=body)
+            r = v2_buyer_client.post(f"/matches/{m.id}/confirm", json=body)
             assert r.status_code == 200
             return str(m.id)
     raise AssertionError(f"no match to confirm for {boq_code} / {quotation_ref_prefix}")
@@ -176,7 +176,7 @@ def test_isolation_forest_executes_on_large_group():
 # ---- End-to-end route tests --------------------------------------------------
 
 
-def test_scan_flags_meridian_low_outlier_capacitor(client, db_session):
+def test_scan_flags_meridian_low_outlier_capacitor(client, v2_buyer_client, db_session):
     """BOQ-013 capacitor bank: Volteq 520k, Northstar 480k, Meridian 215k.
 
     All three suppliers quote the same unit (`nos`) and currency — no row is
@@ -185,14 +185,14 @@ def test_scan_flags_meridian_low_outlier_capacitor(client, db_session):
     threshold and must be flagged.
     """
     proj = _prepare(
-        client, db_session, "Anomaly low outlier capacitor",
+        client, v2_buyer_client, db_session, "Anomaly low outlier capacitor",
         ["quotation_volteq.pdf", "quotation_northstar.pdf", "quotation_meridian.pdf"],
     )
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-013", "VOLTEQ")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-013", "NSE")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-013", "MPS")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-013", "VOLTEQ")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-013", "NSE")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-013", "MPS")
 
-    r = client.post(f"/projects/{proj['id']}/anomalies/scan")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["flags_created"] >= 1
@@ -217,18 +217,18 @@ def test_scan_flags_meridian_low_outlier_capacitor(client, db_session):
     assert flag.status == "open"
 
 
-def test_scan_cable_group_has_too_few_peers_warning(client, db_session):
+def test_scan_cable_group_has_too_few_peers_warning(client, v2_buyer_client, db_session):
     """After Northstar's coil row is filtered out, BOQ-006 is left with 2
     peers — honestly insufficient for a MAD call."""
     proj = _prepare(
-        client, db_session, "Anomaly cable too few peers",
+        client, v2_buyer_client, db_session, "Anomaly cable too few peers",
         ["quotation_volteq.pdf", "quotation_northstar.pdf", "quotation_meridian.pdf"],
     )
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-006", "VOLTEQ")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-006", "NSE")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-006", "MPS")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "VOLTEQ")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "NSE")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "MPS")
 
-    r = client.post(f"/projects/{proj['id']}/anomalies/scan")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
     assert r.status_code == 200
     body = r.json()
     assert any(
@@ -237,21 +237,21 @@ def test_scan_cable_group_has_too_few_peers_warning(client, db_session):
     )
 
 
-def test_scan_skips_unit_mismatch_rows(client, db_session):
+def test_scan_skips_unit_mismatch_rows(client, v2_buyer_client, db_session):
     """Northstar L6 unit=coil — matching flagged unit_mismatch → scan excludes."""
     proj = _prepare(
-        client, db_session, "Anomaly unit mismatch excluded",
+        client, v2_buyer_client, db_session, "Anomaly unit mismatch excluded",
         ["quotation_volteq.pdf", "quotation_northstar.pdf", "quotation_meridian.pdf"],
     )
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-006", "VOLTEQ")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-006", "MPS")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "VOLTEQ")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "MPS")
     nse_match_id = _confirm_line_parity_match(
-        client, db_session, proj["id"], "BOQ-006", "NSE",
+        client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "NSE",
     )
     nse_match = db_session.get(ItemMatch, uuid.UUID(nse_match_id))
     assert nse_match.unit_mismatch is True
 
-    r = client.post(f"/projects/{proj['id']}/anomalies/scan")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
     assert r.status_code == 200
 
     # The coil-unit Northstar quote must NOT appear as a flag.
@@ -266,22 +266,22 @@ def test_scan_skips_unit_mismatch_rows(client, db_session):
     ) is None
 
 
-def test_scan_confirmed_mode_warns_when_no_confirmed(client, db_session):
-    proj = _prepare(client, db_session, "Anomaly no confirmed", ["quotation_volteq.pdf"])
-    r = client.post(f"/projects/{proj['id']}/anomalies/scan")
+def test_scan_confirmed_mode_warns_when_no_confirmed(client, v2_buyer_client, db_session):
+    proj = _prepare(client, v2_buyer_client, db_session, "Anomaly no confirmed", ["quotation_volteq.pdf"])
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["flags_created"] == 0
     assert "no_confirmed_matches" in body["warnings"]
 
 
-def test_scan_all_mode_marks_provisional(client, db_session):
+def test_scan_all_mode_marks_provisional(client, v2_buyer_client, db_session):
     proj = _prepare(
-        client, db_session, "Anomaly all provisional",
+        client, v2_buyer_client, db_session, "Anomaly all provisional",
         ["quotation_volteq.pdf", "quotation_northstar.pdf", "quotation_meridian.pdf"],
     )
     # No confirms at all — mode=all should still produce flags, all provisional.
-    r = client.post(
+    r = v2_buyer_client.post(
         f"/projects/{proj['id']}/anomalies/scan", json={"mode": "all"},
     )
     assert r.status_code == 200
@@ -293,13 +293,13 @@ def test_scan_all_mode_marks_provisional(client, db_session):
         assert all(f.provisional is True for f in flags)
 
 
-def test_scan_missing_price_excluded_with_warning(client, db_session):
+def test_scan_missing_price_excluded_with_warning(client, v2_buyer_client, db_session):
     proj = _prepare(
-        client, db_session, "Anomaly missing price",
+        client, v2_buyer_client, db_session, "Anomaly missing price",
         ["quotation_volteq.pdf", "quotation_meridian.pdf"],
     )
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-006", "VOLTEQ")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-006", "MPS")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "VOLTEQ")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "MPS")
     # Null one of the prices directly in the DB.
     meridian_q = db_session.scalar(
         select(QuoteItem)
@@ -310,19 +310,19 @@ def test_scan_missing_price_excluded_with_warning(client, db_session):
     meridian_q.unit_price = None
     db_session.flush()
 
-    r = client.post(f"/projects/{proj['id']}/anomalies/scan")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
     assert r.status_code == 200
     body = r.json()
     assert any(w.startswith("missing_price:") for w in body["warnings"])
 
 
-def test_scan_mixed_currencies_warning_no_flags(client, db_session):
+def test_scan_mixed_currencies_warning_no_flags(client, v2_buyer_client, db_session):
     proj = _prepare(
-        client, db_session, "Anomaly mixed currencies",
+        client, v2_buyer_client, db_session, "Anomaly mixed currencies",
         ["quotation_volteq.pdf", "quotation_meridian.pdf"],
     )
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-006", "VOLTEQ")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-006", "MPS")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "VOLTEQ")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-006", "MPS")
     # Force a currency split.
     meridian_q = db_session.scalar(
         select(QuoteItem)
@@ -333,7 +333,7 @@ def test_scan_mixed_currencies_warning_no_flags(client, db_session):
     meridian_q.currency = "USD"
     db_session.flush()
 
-    r = client.post(f"/projects/{proj['id']}/anomalies/scan")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
     body = r.json()
     assert any(w.startswith("mixed_currencies_in_group:") for w in body["warnings"])
     # No flags for this group.
@@ -343,29 +343,29 @@ def test_scan_mixed_currencies_warning_no_flags(client, db_session):
     assert not flags  # group was skipped
 
 
-def test_scan_insufficient_peers_warning(client, db_session):
+def test_scan_insufficient_peers_warning(client, v2_buyer_client, db_session):
     """A BOQ line confirmed against a single supplier → no peers to compare."""
-    proj = _prepare(client, db_session, "Anomaly insufficient peers", ["quotation_volteq.pdf"])
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-001", "VOLTEQ")
+    proj = _prepare(client, v2_buyer_client, db_session, "Anomaly insufficient peers", ["quotation_volteq.pdf"])
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-001", "VOLTEQ")
 
-    r = client.post(f"/projects/{proj['id']}/anomalies/scan")
+    r = v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
     assert r.status_code == 200
     body = r.json()
     assert any(w.startswith("insufficient_peers:") for w in body["warnings"])
     assert body["flags_created"] == 0
 
 
-def test_scan_review_preserved_on_rescan(client, db_session):
+def test_scan_review_preserved_on_rescan(client, v2_buyer_client, db_session):
     proj = _prepare(
-        client, db_session, "Anomaly review preserved",
+        client, v2_buyer_client, db_session, "Anomaly review preserved",
         ["quotation_volteq.pdf", "quotation_northstar.pdf", "quotation_meridian.pdf"],
     )
     # BOQ-013 capacitor bank — three same-unit peers, Meridian low outlier.
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-013", "VOLTEQ")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-013", "NSE")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-013", "MPS")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-013", "VOLTEQ")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-013", "NSE")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-013", "MPS")
 
-    client.post(f"/projects/{proj['id']}/anomalies/scan")
+    v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
     meridian_q = db_session.scalar(
         select(QuoteItem)
         .where(QuoteItem.project_id == uuid.UUID(proj["id"]))
@@ -377,14 +377,14 @@ def test_scan_review_preserved_on_rescan(client, db_session):
     )
     assert flag is not None
 
-    r = client.post(
+    r = v2_buyer_client.post(
         f"/anomalies/{flag.id}/review",
         json={"status": "reviewed_issue", "reviewer": "Gyan", "notes": "price query"},
     )
     assert r.status_code == 200
     assert r.json()["status"] == "reviewed_issue"
 
-    rescan = client.post(f"/projects/{proj['id']}/anomalies/scan")
+    rescan = v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
     assert rescan.status_code == 200
     body = rescan.json()
     assert body["flags_preserved_reviewed"] >= 1
@@ -394,25 +394,25 @@ def test_scan_review_preserved_on_rescan(client, db_session):
     assert flag.reviewed_by == "Gyan"
 
 
-def test_list_flags_endpoint(client, db_session):
+def test_list_flags_endpoint(client, v2_buyer_client, db_session):
     proj = _prepare(
-        client, db_session, "Anomaly list",
+        client, v2_buyer_client, db_session, "Anomaly list",
         ["quotation_volteq.pdf", "quotation_northstar.pdf", "quotation_meridian.pdf"],
     )
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-013", "VOLTEQ")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-013", "NSE")
-    _confirm_line_parity_match(client, db_session, proj["id"], "BOQ-013", "MPS")
-    client.post(f"/projects/{proj['id']}/anomalies/scan")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-013", "VOLTEQ")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-013", "NSE")
+    _confirm_line_parity_match(client, v2_buyer_client, db_session, proj["id"], "BOQ-013", "MPS")
+    v2_buyer_client.post(f"/projects/{proj['id']}/anomalies/scan")
 
-    r = client.get(f"/projects/{proj['id']}/anomaly-flags")
+    r = v2_buyer_client.get(f"/projects/{proj['id']}/anomaly-flags")
     assert r.status_code == 200
     body = r.json()
     assert "prompts for human review" in body["disclaimer"]
     assert len(body["flags"]) >= 1
 
 
-def test_review_unknown_flag_returns_404(client):
-    r = client.post(
+def test_review_unknown_flag_returns_404(client, v2_buyer_client):
+    r = v2_buyer_client.post(
         f"/anomalies/{uuid.uuid4()}/review",
         json={"status": "reviewed_ok", "reviewer": "x"},
     )

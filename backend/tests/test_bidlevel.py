@@ -36,8 +36,9 @@ def _build(
     include_compliance: bool = True,
     boq_voltage: str = "415V",
     quote_voltage: str = "415V",
+    org_id=None,
 ) -> dict[str, Any]:
-    project = Project(name="BidLevel", status="draft")
+    project = Project(name="BidLevel", status="draft", organization_id=org_id)
     db.add(project); db.flush()
     boq_doc = Document(project_id=project.id, type="boq", filename="boq.pdf",
                        storage_ref="/dev/null", parse_status="parsed")
@@ -114,9 +115,9 @@ def _body(client, pid):
 # ---- Happy path ------------------------------------------------------------
 
 
-def test_bidlevel_returns_matrix_with_landed_cells_when_all_adjustments_present(client, db_session):
-    s = _build(db_session, num_suppliers=2, with_freight=True)
-    body = _body(client, s["project"].id)
+def test_bidlevel_returns_matrix_with_landed_cells_when_all_adjustments_present(v2_buyer_client, db_session):
+    s = _build(db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=2, with_freight=True)
+    body = _body(v2_buyer_client, s["project"].id)
     assert len(body["suppliers"]) == 2
     assert len(body["lines"]) == 1
     cells = body["lines"][0]["cells"]
@@ -132,9 +133,9 @@ def test_bidlevel_returns_matrix_with_landed_cells_when_all_adjustments_present(
 # ---- Missing freight → quoted ---------------------------------------------
 
 
-def test_missing_freight_demotes_cell_to_quoted_and_names_the_missing_field(client, db_session):
-    s = _build(db_session, num_suppliers=2, with_freight=False)
-    body = _body(client, s["project"].id)
+def test_missing_freight_demotes_cell_to_quoted_and_names_the_missing_field(v2_buyer_client, db_session):
+    s = _build(db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=2, with_freight=False)
+    body = _body(v2_buyer_client, s["project"].id)
     cells = body["lines"][0]["cells"]
     for c in cells:
         assert c["cost_basis"] == "quoted"
@@ -147,9 +148,9 @@ def test_missing_freight_demotes_cell_to_quoted_and_names_the_missing_field(clie
 # ---- Unit / quantity mismatch -> uncomparable -----------------------------
 
 
-def test_unit_mismatch_marks_cell_uncomparable_and_strips_totals(client, db_session):
-    s = _build(db_session, num_suppliers=2, with_freight=True, unit_mismatch_sidx=1)
-    body = _body(client, s["project"].id)
+def test_unit_mismatch_marks_cell_uncomparable_and_strips_totals(v2_buyer_client, db_session):
+    s = _build(db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=2, with_freight=True, unit_mismatch_sidx=1)
+    body = _body(v2_buyer_client, s["project"].id)
     bad = body["lines"][0]["cells"][1]
     assert bad["cost_basis"] == "uncomputable"
     assert "unit_mismatch" in bad["uncomparable_reasons"]
@@ -162,9 +163,9 @@ def test_unit_mismatch_marks_cell_uncomparable_and_strips_totals(client, db_sess
     assert summaries["BL Supplier 1"] == "uncomputable"
 
 
-def test_quantity_mismatch_marks_cell_uncomparable(client, db_session):
-    s = _build(db_session, num_suppliers=2, with_freight=True, qty_mismatch_sidx=0)
-    cells = _body(client, s["project"].id)["lines"][0]["cells"]
+def test_quantity_mismatch_marks_cell_uncomparable(v2_buyer_client, db_session):
+    s = _build(db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=2, with_freight=True, qty_mismatch_sidx=0)
+    cells = _body(v2_buyer_client, s["project"].id)["lines"][0]["cells"]
     assert cells[0]["cost_basis"] == "uncomputable"
     assert "quantity_mismatch" in cells[0]["uncomparable_reasons"]
     assert cells[0]["line_quoted_subtotal"] is None
@@ -173,9 +174,9 @@ def test_quantity_mismatch_marks_cell_uncomparable(client, db_session):
 # ---- Cross-currency on one BOQ line ---------------------------------------
 
 
-def test_cross_currency_on_one_line_marks_every_confirmed_cell_uncomparable(client, db_session):
-    s = _build(db_session, num_suppliers=2, with_freight=True, currencies=["USD", "EUR"])
-    body = _body(client, s["project"].id)
+def test_cross_currency_on_one_line_marks_every_confirmed_cell_uncomparable(v2_buyer_client, db_session):
+    s = _build(db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=2, with_freight=True, currencies=["USD", "EUR"])
+    body = _body(v2_buyer_client, s["project"].id)
     warnings = body["lines"][0]["warnings"]
     assert any(w.startswith("cross_currency_in_line:") for w in warnings), warnings
     for c in body["lines"][0]["cells"]:
@@ -187,9 +188,9 @@ def test_cross_currency_on_one_line_marks_every_confirmed_cell_uncomparable(clie
 # ---- Missing match (supplier didn't quote this BOQ) -----------------------
 
 
-def test_supplier_without_a_match_renders_null_cell_not_zero(client, db_session):
-    s = _build(db_session, num_suppliers=2, with_freight=True, missing_match_sidx=1)
-    body = _body(client, s["project"].id)
+def test_supplier_without_a_match_renders_null_cell_not_zero(v2_buyer_client, db_session):
+    s = _build(db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=2, with_freight=True, missing_match_sidx=1)
+    body = _body(v2_buyer_client, s["project"].id)
     cells = body["lines"][0]["cells"]
     # Suppliers are alphabetised by name — both names start with "BL Supplier"
     # so index 0 is Supplier 0, index 1 is Supplier 1. Supplier 1 has no match.
@@ -201,10 +202,10 @@ def test_supplier_without_a_match_renders_null_cell_not_zero(client, db_session)
 # ---- Suggested-only match -> uncomparable with suggested_only reason ------
 
 
-def test_suggested_only_match_is_rendered_but_marked_uncomparable(client, db_session):
-    s = _build(db_session, num_suppliers=2, with_freight=True,
+def test_suggested_only_match_is_rendered_but_marked_uncomparable(v2_buyer_client, db_session):
+    s = _build(db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=2, with_freight=True,
                suggested_sidx=1, include_compliance=False)
-    body = _body(client, s["project"].id)
+    body = _body(v2_buyer_client, s["project"].id)
     sug = body["lines"][0]["cells"][1]
     assert sug["match_status"] == "suggested"
     assert "suggested_only" in sug["uncomparable_reasons"]
@@ -214,10 +215,10 @@ def test_suggested_only_match_is_rendered_but_marked_uncomparable(client, db_ses
 # ---- Ineligible supplier still renders as a column -------------------------
 
 
-def test_ineligible_supplier_renders_as_column_with_eligibility_tag(client, db_session):
+def test_ineligible_supplier_renders_as_column_with_eligibility_tag(v2_buyer_client, db_session):
     s = _build(
-        db_session, num_suppliers=1, with_freight=True,
-        boq_voltage="415V", quote_voltage="240V",
+        db_session, org_id=v2_buyer_client.buyer_org_id, num_suppliers=1,
+        with_freight=True, boq_voltage="415V", quote_voltage="240V",
     )
     # Manually flip the single compliance_check to non_compliant to force
     # ineligibility — mirrors how SpecCheck would land for a real mismatch.
@@ -229,7 +230,7 @@ def test_ineligible_supplier_renders_as_column_with_eligibility_tag(client, db_s
     cc.result = "non_compliant"
     cc.quoted_value = "240V"
     db_session.flush()
-    body = _body(client, s["project"].id)
+    body = _body(v2_buyer_client, s["project"].id)
     assert body["suppliers"][0]["eligibility"] == "ineligible"
     # Column is still present (not filtered out); cells still rendered.
     assert body["lines"][0]["cells"][0] is not None
@@ -238,8 +239,8 @@ def test_ineligible_supplier_renders_as_column_with_eligibility_tag(client, db_s
 # ---- Unknown project ------------------------------------------------------
 
 
-def test_bidlevel_unknown_project_returns_404(client):
-    r = client.get("/projects/00000000-0000-0000-0000-000000000000/bidlevel")
+def test_bidlevel_unknown_project_returns_404(v2_buyer_client):
+    r = v2_buyer_client.get("/projects/00000000-0000-0000-0000-000000000000/bidlevel")
     assert r.status_code == 404
 
 
@@ -261,6 +262,7 @@ def _multi_suggested_fixture(
     confirmed_sidx: int | None = None,
     project_name: str = "BidLevel multi",
     supplier_name: str = "Multi-line Vendor",
+    org_id=None,
 ) -> dict[str, Any]:
     """Build one BOQ line, one supplier, several quote lines, with matches
     added in ``insertion_order`` (list of quote indices into ``quote_prices``)
@@ -272,7 +274,7 @@ def _multi_suggested_fixture(
     whose match should be ``status='confirmed'`` (the rest are suggested).
     """
     assert len(quote_prices) == len(match_scores)
-    project = Project(name=project_name, status="draft")
+    project = Project(name=project_name, status="draft", organization_id=org_id)
     db.add(project); db.flush()
     boq_doc = Document(project_id=project.id, type="boq", filename="boq.pdf",
                        storage_ref="/dev/null", parse_status="parsed")
@@ -339,11 +341,11 @@ def _picked_unit_price(body) -> Decimal:
     return Decimal(str(cell["unit_price"]))
 
 
-def test_bidlevel_picks_highest_score_among_suggested_for_pair(client, db_session):
+def test_bidlevel_picks_highest_score_among_suggested_for_pair(v2_buyer_client, db_session):
     # Three suggested matches on one (boq, supplier) pair, scores 0.90 / 0.50 / 0.10.
     # The picked cell must be the 0.90 one (unit_price 10 INR).
     s = _multi_suggested_fixture(
-        db_session,
+        db_session, org_id=v2_buyer_client.buyer_org_id,
         quote_prices=[
             ("Right match",   "Mtr", "INR", Decimal("10")),   # 0.90
             ("Middle match",  "Mtr", "INR", Decimal("20")),   # 0.50
@@ -352,7 +354,7 @@ def test_bidlevel_picks_highest_score_among_suggested_for_pair(client, db_sessio
         match_scores=[Decimal("0.90"), Decimal("0.50"), Decimal("0.10")],
         insertion_order=[0, 1, 2],
     )
-    body = _body(client, s["project"].id)
+    body = _body(v2_buyer_client, s["project"].id)
     assert _picked_unit_price(body) == Decimal("10")
     # Still uncomparable (suggested) — no totals, no ranking contribution.
     cell = body["lines"][0]["cells"][0]
@@ -364,10 +366,10 @@ def test_bidlevel_picks_highest_score_among_suggested_for_pair(client, db_sessio
     assert body["suppliers"][0]["cost_basis_summary"] == "uncomputable"
 
 
-def test_bidlevel_picks_same_cell_regardless_of_match_insertion_order(client, db_session):
+def test_bidlevel_picks_same_cell_regardless_of_match_insertion_order(v2_buyer_client, db_session):
     # Insert matches in reverse (lowest score first). Result must be identical.
     s = _multi_suggested_fixture(
-        db_session,
+        db_session, org_id=v2_buyer_client.buyer_org_id,
         quote_prices=[
             ("Right match",   "Mtr", "INR", Decimal("10")),   # 0.90
             ("Middle match",  "Mtr", "INR", Decimal("20")),   # 0.50
@@ -378,15 +380,15 @@ def test_bidlevel_picks_same_cell_regardless_of_match_insertion_order(client, db
         project_name="BidLevel multi · reverse",
         supplier_name="Multi-line Vendor reverse",
     )
-    body = _body(client, s["project"].id)
+    body = _body(v2_buyer_client, s["project"].id)
     assert _picked_unit_price(body) == Decimal("10")
 
 
-def test_bidlevel_confirmed_beats_higher_scored_suggestion(client, db_session):
+def test_bidlevel_confirmed_beats_higher_scored_suggestion(v2_buyer_client, db_session):
     # Confirmed match with LOWER score (0.30) must beat a suggested match
     # with a HIGHER score (0.95). Human decision outranks similarity.
     s = _multi_suggested_fixture(
-        db_session,
+        db_session, org_id=v2_buyer_client.buyer_org_id,
         quote_prices=[
             ("Confirmed match", "Mtr", "INR", Decimal("50")),   # 0.30 confirmed
             ("Higher-scored suggestion", "Mtr", "INR", Decimal("99")),  # 0.95 suggested
@@ -397,7 +399,7 @@ def test_bidlevel_confirmed_beats_higher_scored_suggestion(client, db_session):
         project_name="BidLevel multi · confirmed",
         supplier_name="Multi-line Vendor confirmed",
     )
-    body = _body(client, s["project"].id)
+    body = _body(v2_buyer_client, s["project"].id)
     cell = body["lines"][0]["cells"][0]
     assert cell is not None
     assert cell["match_status"] == "confirmed"
@@ -407,14 +409,14 @@ def test_bidlevel_confirmed_beats_higher_scored_suggestion(client, db_session):
     assert "suggested_only" not in cell["uncomparable_reasons"]
 
 
-def test_bidlevel_breaks_equal_score_ties_deterministically(client, db_session):
+def test_bidlevel_breaks_equal_score_ties_deterministically(v2_buyer_client, db_session):
     # Two suggested matches with identical scores on one (boq, supplier) pair.
     # The picked cell must be stable across repeated GETs — the real-world
     # invariant — and the tie-breaker must prefer one of the two candidate
     # matches by a stated rule (earlier created_at, then ItemMatch.id as a
     # final stable fallback), never a random choice.
     s = _multi_suggested_fixture(
-        db_session,
+        db_session, org_id=v2_buyer_client.buyer_org_id,
         quote_prices=[
             ("Tied quote A", "Mtr", "INR", Decimal("10")),
             ("Tied quote B", "Mtr", "INR", Decimal("20")),
@@ -426,8 +428,8 @@ def test_bidlevel_breaks_equal_score_ties_deterministically(client, db_session):
     )
 
     # Determinism: two GETs for the same project return the same cell.
-    body_a = _body(client, s["project"].id)
-    body_b = _body(client, s["project"].id)
+    body_a = _body(v2_buyer_client, s["project"].id)
+    body_b = _body(v2_buyer_client, s["project"].id)
     first_pick = _picked_unit_price(body_a)
     assert first_pick == _picked_unit_price(body_b)
 

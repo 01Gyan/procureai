@@ -178,17 +178,17 @@ def _golden_csv(tmp_path: Path) -> bytes:
 
 
 def test_http_upload_extract_parse_csv_persists_items_and_is_idempotent(
-    client, db_session, tmp_path,
+    client, v2_buyer_client, db_session, tmp_path,
 ):
     from uuid import UUID
     from sqlalchemy import select
     from app.models.boq_item import BoqItem
 
-    proj = client.post("/projects", json={"name": "csv-e2e"})
+    proj = v2_buyer_client.post("/projects", json={"name": "csv-e2e"})
     assert proj.status_code == 201
     pid = proj.json()["id"]
 
-    upload = client.post(
+    upload = v2_buyer_client.post(
         "/documents",
         data={"project_id": pid, "type": "boq"},
         files={"file": ("boq.csv", _golden_csv(tmp_path), "text/csv")},
@@ -198,11 +198,11 @@ def test_http_upload_extract_parse_csv_persists_items_and_is_idempotent(
     assert doc["storage_ref"].endswith(".csv")
     assert doc["parse_status"] == "pending"
 
-    ex = client.post(f"/documents/{doc['id']}/extract")
+    ex = v2_buyer_client.post(f"/documents/{doc['id']}/extract")
     assert ex.status_code == 200, ex.text
     assert ex.json()["parse_status"] == "parsed"
 
-    parse = client.post(f"/documents/{doc['id']}/parse-items")
+    parse = v2_buyer_client.post(f"/documents/{doc['id']}/parse-items")
     assert parse.status_code == 200, parse.text
     body = parse.json()
     assert body["items_count"] == 4         # 3 wiring/cable + 1 earth pit; 2 parents skipped
@@ -218,7 +218,7 @@ def test_http_upload_extract_parse_csv_persists_items_and_is_idempotent(
         assert "cells" in r.source_ref
 
     # Idempotent re-parse: still 4 rows.
-    parse2 = client.post(f"/documents/{doc['id']}/parse-items")
+    parse2 = v2_buyer_client.post(f"/documents/{doc['id']}/parse-items")
     assert parse2.status_code == 200
     assert parse2.json()["items_count"] == 4
     rows2 = db_session.scalars(

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -209,7 +209,7 @@ describe("<ProjectDetail /> — supplier link control", () => {
     ).toBeNull();
 
     // Wait for the suppliers list to load into the <select> options.
-    await screen.findByRole("option", { name: "Vendor Alpha" });
+    await within(picker).findByRole("option", { name: "Vendor Alpha" });
     await user.selectOptions(picker, SUPPLIER_A);
     await user.click(screen.getByTestId(`supplier-link-submit-${DOC_ID}`));
 
@@ -261,7 +261,7 @@ describe("<ProjectDetail /> — supplier link control", () => {
     mountAt(`/projects/${PROJECT_ID}`);
 
     const picker = await screen.findByTestId(`supplier-select-${DOC_ID}`);
-    await screen.findByRole("option", { name: "Vendor Alpha" });
+    await within(picker).findByRole("option", { name: "Vendor Alpha" });
     await user.selectOptions(picker, SUPPLIER_A);
     await user.click(screen.getByTestId(`supplier-link-submit-${DOC_ID}`));
 
@@ -343,8 +343,8 @@ describe("<ProjectDetail /> — supplier link control", () => {
     ) as HTMLSelectElement;
 
     // Wait for both suppliers to populate the dropdown options.
-    await screen.findByRole("option", { name: "Vendor Alpha" });
-    await screen.findByRole("option", { name: "Vendor Beta" });
+    await within(picker).findByRole("option", { name: "Vendor Alpha" });
+    await within(picker).findByRole("option", { name: "Vendor Beta" });
     // Pre-state: the picker already reflects Vendor Alpha as current.
     await waitFor(() => expect(picker.value).toBe(SUPPLIER_A));
     expect(

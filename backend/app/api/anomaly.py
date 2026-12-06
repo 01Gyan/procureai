@@ -29,10 +29,8 @@ from app.services.anomaly import run_anomaly_scan
 router = APIRouter(tags=["anomaly"])
 
 
-@router.post(
-    "/projects/{project_id}/anomalies/scan",
-    response_model=AnomalyScanResult,
-)
+# POST /projects/{id}/anomalies/scan — moved to
+# app/api/write_v2.py::run_project_anomaly_scan_v2 (06E).
 def run_project_anomaly_scan(
     project_id: uuid.UUID,
     payload: AnomalyScanInput | None = None,
@@ -120,10 +118,8 @@ def _peer_stats(
     return unit_price, currency, unit, Decimal(str(median)), count
 
 
-@router.get(
-    "/projects/{project_id}/anomaly-flags",
-    response_model=AnomalyFlagListResult,
-)
+# GET /projects/{id}/anomaly-flags — moved to
+# app/api/read_v2.py::list_project_flags_v2 (Phase 3.6e-06D).
 def list_project_flags(
     project_id: uuid.UUID, db: Session = Depends(get_db),
 ) -> AnomalyFlagListResult:
@@ -178,10 +174,7 @@ def list_project_flags(
     )
 
 
-@router.post(
-    "/anomalies/{flag_id}/review",
-    response_model=AnomalyFlagRead,
-)
+# POST /anomalies/{id}/review — moved to app/api/write_v2.py::review_flag_v2 (06E).
 def review_flag(
     flag_id: uuid.UUID,
     payload: AnomalyReviewInput,

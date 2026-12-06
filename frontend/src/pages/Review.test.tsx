@@ -219,6 +219,7 @@ describe("<Review />", () => {
     const user = userEvent.setup();
     await user.selectOptions(await screen.findByLabelText("PROJECT"), PROJECT_ID);
     await user.selectOptions(await screen.findByLabelText("SUPPLIER"), SUP_BAD);
+    await user.selectOptions(screen.getByLabelText("DECISION"), "approved");
     await user.type(await screen.findByLabelText("REVIEWER"), "Gyan");
     await user.type(screen.getByLabelText("RATIONALE"), "attempting approval");
     await user.click(screen.getByRole("button", { name: /record decision/i }));
@@ -245,6 +246,7 @@ describe("<Review />", () => {
     const user = userEvent.setup();
     await user.selectOptions(await screen.findByLabelText("PROJECT"), PROJECT_ID);
     await user.selectOptions(await screen.findByLabelText("SUPPLIER"), SUP_PENDING);
+    await user.selectOptions(screen.getByLabelText("DECISION"), "approved");
     await user.type(await screen.findByLabelText("REVIEWER"), "Gyan");
     await user.type(screen.getByLabelText("RATIONALE"), "attempting approval");
     await user.click(screen.getByRole("button", { name: /record decision/i }));
@@ -279,5 +281,83 @@ describe("<Review />", () => {
       ([, init]) => (init as RequestInit | undefined)?.method === "POST",
     );
     expect(posts).toHaveLength(0);
+  });
+
+  it("defaults an eligible supplier to 'approved' with no blocked warning", async () => {
+    installFetch(baseHandler());
+    mount();
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText("PROJECT"), PROJECT_ID);
+    await user.selectOptions(await screen.findByLabelText("SUPPLIER"), SUP_OK);
+    const sel = (await screen.findByLabelText("DECISION")) as HTMLSelectElement;
+    await waitFor(() => expect(sel.value).toBe("approved"));
+    expect(screen.queryByTestId("approval-eligibility-warning")).toBeNull();
+  });
+
+  it("defaults a PENDING supplier to 'needs_more_info', never silently 'approved'", async () => {
+    installFetch(baseHandler());
+    mount();
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText("PROJECT"), PROJECT_ID);
+    await user.selectOptions(await screen.findByLabelText("SUPPLIER"), SUP_PENDING);
+    const sel = (await screen.findByLabelText("DECISION")) as HTMLSelectElement;
+    await waitFor(() => expect(sel.value).toBe("needs_more_info"));
+    expect(screen.queryByTestId("approval-eligibility-warning")).toBeNull();
+  });
+
+  it("warns that approval is blocked when 'approved' is selected for a pending supplier", async () => {
+    installFetch(baseHandler());
+    mount();
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText("PROJECT"), PROJECT_ID);
+    await user.selectOptions(await screen.findByLabelText("SUPPLIER"), SUP_PENDING);
+    await user.selectOptions(await screen.findByLabelText("DECISION"), "approved");
+    expect(await screen.findByTestId("approval-eligibility-warning")).toHaveTextContent(/pending/);
+  });
+
+  // A POST handler that captures the JSON body and echoes the chosen decision.
+  function recordingHandler(supplierId: string, captured: { body: Record<string, unknown> | null }): FetchHandler {
+    return (url, init) => {
+      if (url.endsWith(`/projects/${PROJECT_ID}/suppliers/${supplierId}/review`) && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        captured.body = body;
+        return jsonResponse(201, {
+          review: { ...EXISTING_REVIEW_WITH_HISTORY, supplier_id: supplierId, decision: body.decision, superseded_snapshots: [] },
+          supersedes_previous_decision: false, identity_warning: "label-only",
+        });
+      }
+      return baseHandler()(url, init);
+    };
+  }
+
+  it("records a 'rejected' decision for a pending supplier (no 409) and submits the selected value", async () => {
+    const captured: { body: Record<string, unknown> | null } = { body: null };
+    installFetch(recordingHandler(SUP_PENDING, captured));
+    mount();
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText("PROJECT"), PROJECT_ID);
+    await user.selectOptions(await screen.findByLabelText("SUPPLIER"), SUP_PENDING);
+    await user.selectOptions(await screen.findByLabelText("DECISION"), "rejected");
+    await user.type(await screen.findByLabelText("REVIEWER"), "Gyan");
+    await user.type(screen.getByLabelText("RATIONALE"), "not suitable");
+    await user.click(screen.getByRole("button", { name: /record decision/i }));
+    await waitFor(() => expect(screen.getByText(/Recorded — rejected/)).toBeInTheDocument());
+    expect(captured.body?.decision).toBe("rejected");
+    expect(screen.queryByTestId("gate-detail")).toBeNull();
+  });
+
+  it("records a 'needs_more_info' decision for a pending supplier (no 409)", async () => {
+    const captured: { body: Record<string, unknown> | null } = { body: null };
+    installFetch(recordingHandler(SUP_PENDING, captured));
+    mount();
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByLabelText("PROJECT"), PROJECT_ID);
+    await user.selectOptions(await screen.findByLabelText("SUPPLIER"), SUP_PENDING);
+    // default is already needs_more_info; submit without changing the selector.
+    await user.type(await screen.findByLabelText("REVIEWER"), "Gyan");
+    await user.type(screen.getByLabelText("RATIONALE"), "need the datasheet");
+    await user.click(screen.getByRole("button", { name: /record decision/i }));
+    await waitFor(() => expect(screen.getByText(/Recorded — needs_more_info/)).toBeInTheDocument());
+    expect(captured.body?.decision).toBe("needs_more_info");
   });
 });

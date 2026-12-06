@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
-from app.models.mixins import TimestampMixin
+from app.models.mixins import DisplayIdMixin, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.document import Document
@@ -30,7 +30,7 @@ class ProjectStatus(str, enum.Enum):
     ARCHIVED = "archived"
 
 
-class Project(Base, TimestampMixin):
+class Project(Base, TimestampMixin, DisplayIdMixin):
     __tablename__ = "project"
 
     id: Mapped[uuid.UUID] = mapped_column(

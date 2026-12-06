@@ -13,6 +13,8 @@ import secrets
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -29,7 +31,7 @@ from app.auth import (
 from app.config import Settings, get_settings
 from app.db.session import get_db
 from app.models.organization import Organization, OrganizationKind, OrganizationStatus
-from app.models.organization_membership import OrganizationMembership
+from app.models.organization_membership import MembershipRole, OrganizationMembership
 from app.models.user import User, UserStatus
 from app.security.passwords import hash_password
 from app.security.passwords import verify_password as argon2_verify
@@ -58,6 +60,30 @@ _PLATFORM_ORG_ID_LIMITER = FixedWindowRateLimiter(
 # exactly one Argon2 verify — the unknown-email branch cannot be
 # distinguished by timing from the wrong-password branch. Never logged.
 _DUMMY_HASH = hash_password(secrets.token_urlsafe(32))
+
+
+# The four sign-in choices on the common /login page. A choice is only a
+# FILTER over the user's DB memberships — never proof of a role.
+RoleGroup = Literal["super_admin", "admin", "buyer", "supplier"]
+
+ROLE_GROUP: dict[str, str] = {
+    MembershipRole.PLATFORM_SUPER_ADMIN.value: "super_admin",
+    MembershipRole.SUPPORT_COORDINATION_ADMIN.value: "admin",
+    MembershipRole.BUYER_OWNER_ADMIN.value: "buyer",
+    MembershipRole.PROCUREMENT_OFFICER.value: "buyer",
+    MembershipRole.BUYER_APPROVER.value: "buyer",
+    MembershipRole.SUPPLIER_OWNER_ADMIN.value: "supplier",
+    MembershipRole.SUPPLIER_QUOTATION_USER.value: "supplier",
+}
+
+
+def _role_mismatch() -> HTTPException:
+    """Raised only AFTER email + password + active status all passed, so it
+    reveals nothing to someone who does not already hold the password."""
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="role_not_authorized",
+    )
 
 
 def _reject() -> HTTPException:
@@ -130,11 +156,51 @@ class LoginOrgRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: EmailStr
     password: str = Field(..., min_length=1, max_length=400)
+    # Optional (Phase 3.6h): when omitted, the backend resolves the
+    # user's active memberships and either (a) signs them in to the sole
+    # match, or (b) returns 200 with the ``memberships`` list so the
+    # client can show a workspace picker and re-POST with a chosen org.
+    organization_id: UUID | None = None
+    # Optional: the role chosen on the /login page. The server signs in only
+    # to a membership whose DB role belongs to this group; a mismatch is 403
+    # role_not_authorized. Never trusted as authorization on its own.
+    role_group: RoleGroup | None = None
+
+
+class MembershipOption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     organization_id: UUID
+    organization_name: str
+    organization_kind: str
+    role: str
 
 
 class LoginOrgResponse(BaseModel):
-    csrf_token: str
+    # One response shape for both outcomes. ``select=False`` + csrf_token
+    # populated = signed in. ``select=True`` + memberships populated = the
+    # client must pick an org and call /auth/login/org again with
+    # organization_id set.
+    model_config = ConfigDict(extra="forbid")
+
+    csrf_token: str | None = None
+    select: bool = False
+    memberships: list[MembershipOption] = Field(default_factory=list)
+
+
+def _active_memberships(db: Session, user_id: UUID) -> list[tuple[OrganizationMembership, Organization]]:
+    rows = db.execute(
+        select(OrganizationMembership, Organization)
+        .join(
+            Organization,
+            Organization.id == OrganizationMembership.organization_id,
+        )
+        .where(
+            OrganizationMembership.user_id == user_id,
+            Organization.status == OrganizationStatus.ACTIVE.value,
+        )
+    ).all()
+    return [(m, o) for m, o in rows]
 
 
 @router.post("/login/org", response_model=LoginOrgResponse)
@@ -173,25 +239,66 @@ def login_org(
         raise _reject()
     if user.status != UserStatus.ACTIVE.value:
         raise _reject()
-    org = db.get(Organization, payload.organization_id)
-    if org is None or org.status != OrganizationStatus.ACTIVE.value:
-        raise _reject()
-    membership = db.get(
-        OrganizationMembership, (user.id, payload.organization_id)
-    )
-    if membership is None:
-        raise _reject()
 
+    # Branch: explicit org_id → legacy path, back-compat. Omitted →
+    # server resolves active memberships.
+    if payload.organization_id is not None:
+        org = db.get(Organization, payload.organization_id)
+        if org is None or org.status != OrganizationStatus.ACTIVE.value:
+            raise _reject()
+        membership = db.get(
+            OrganizationMembership, (user.id, payload.organization_id)
+        )
+        if membership is None:
+            raise _reject()
+        if payload.role_group is not None and ROLE_GROUP.get(membership.role) != payload.role_group:
+            raise _role_mismatch()
+        _LOGIN_RATE_LIMITER.reset(key)
+        csrf_token = set_auth_cookies_v2(
+            response,
+            settings,
+            user_id=user.id,
+            current_org_id=org.id,
+            role=membership.role,
+            username=user.email,
+        )
+        return LoginOrgResponse(csrf_token=csrf_token)
+
+    # No org_id: resolve active memberships on an active org.
+    pairs = _active_memberships(db, user.id)
+    if not pairs:
+        raise _reject()
+    if payload.role_group is not None:
+        pairs = [(m, o) for m, o in pairs if ROLE_GROUP.get(m.role) == payload.role_group]
+        if not pairs:
+            raise _role_mismatch()
+    if len(pairs) == 1:
+        membership, org = pairs[0]
+        _LOGIN_RATE_LIMITER.reset(key)
+        csrf_token = set_auth_cookies_v2(
+            response,
+            settings,
+            user_id=user.id,
+            current_org_id=org.id,
+            role=membership.role,
+            username=user.email,
+        )
+        return LoginOrgResponse(csrf_token=csrf_token)
+    # Multiple active memberships. Do NOT issue a session. Let the
+    # client show a picker and re-POST with organization_id set.
     _LOGIN_RATE_LIMITER.reset(key)
-    csrf_token = set_auth_cookies_v2(
-        response,
-        settings,
-        user_id=user.id,
-        current_org_id=org.id,
-        role=membership.role,
-        username=user.email,
+    return LoginOrgResponse(
+        select=True,
+        memberships=[
+            MembershipOption(
+                organization_id=o.id,
+                organization_name=o.name,
+                organization_kind=o.kind,
+                role=m.role,
+            )
+            for m, o in pairs
+        ],
     )
-    return LoginOrgResponse(csrf_token=csrf_token)
 
 
 class PlatformOrgIdResponse(BaseModel):

@@ -5,3 +5,6 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "real_sessions: uses real committing SessionLocal() sessions; the autouse savepoint-routing fixture must not redirect these to the shared test connection.",
+]

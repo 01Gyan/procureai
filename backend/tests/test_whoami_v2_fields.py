@@ -213,9 +213,13 @@ def test_7_tampered_signature_returns_401(
         username="tampered@example.com",
     )
     payload_b64, sig_b64 = cookie.split(".", 1)
-    # Flip the last signature character — payload stays valid, HMAC fails.
-    bad_last = "A" if sig_b64[-1] != "A" else "B"
-    tampered = f"{payload_b64}.{sig_b64[:-1]}{bad_last}"
+    # Flip a MIDDLE signature character — the last b64 char's low bits are
+    # padding for the 32-byte HMAC (43 chars × 6 bits = 258, 2 padding bits),
+    # so flipping 'A' → 'B' there decodes to the same bytes and HMAC compares
+    # equal (flaky). A middle char's 6 bits all land in decoded bytes.
+    mid = len(sig_b64) // 2
+    bad_mid = "A" if sig_b64[mid] != "A" else "B"
+    tampered = f"{payload_b64}.{sig_b64[:mid]}{bad_mid}{sig_b64[mid + 1:]}"
     anonymous_client.cookies.set(SESSION_COOKIE, tampered)
 
     resp = anonymous_client.get("/auth/me")

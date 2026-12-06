@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Moon, Sun } from "lucide-react";
+import { Menu, Moon, Sun } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import HealthIndicator from "@/components/common/HealthIndicator";
@@ -33,7 +33,7 @@ function initialTheme(): Theme {
   return "light";
 }
 
-export default function Topbar() {
+export default function Topbar({ onMenu }: { onMenu?: () => void }) {
   const [theme, setTheme] = useState<Theme>(() => initialTheme());
 
   useEffect(() => {
@@ -44,9 +44,20 @@ export default function Topbar() {
   }, [theme]);
 
   return (
-    <header className="flex h-14 items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-card)] px-4">
+    <header className="flex h-14 items-center justify-between border-b border-[var(--rule)] bg-[var(--surface-panel)] px-4">
       <div className="flex items-center gap-3">
-        <h1 className="text-sm font-medium">Procurement workspace</h1>
+        {onMenu && (
+          <button
+            type="button"
+            onClick={onMenu}
+            aria-label="Open navigation"
+            data-testid="topbar-menu"
+            className="rounded-[2px] p-1.5 text-[var(--ink-600)] hover:bg-[var(--color-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] md:hidden"
+          >
+            <Menu className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
+        <span className="text-[13px] text-[var(--ink-600)]">Procurement workspace</span>
       </div>
       <div className="flex items-center gap-3">
         <HealthIndicator />

@@ -362,13 +362,20 @@ def test_11_wrong_database_rejected() -> None:
         apply_safety_gates(args, url)
 
 
-def test_11b_hard_blocked_production_db_rejected() -> None:
-    # Even if DATABASE_URL points at 'procureai' AND --expected-database
-    # agrees, the hard block refuses to run.
-    args = _args_for(expected_database="procureai")
-    url = make_url("postgresql+psycopg://u:p@127.0.0.1:5432/procureai")
-    with pytest.raises(SafetyGateError, match="hard-blocked"):
-        apply_safety_gates(args, url)
+def test_11b_procureai_is_now_allowed_target() -> None:
+    # Under the single-database policy ``procureai`` is the one and only
+    # target. The hard-block gate is empty; every OTHER gate still fires,
+    # which is covered by the surrounding tests in this file.
+    from scripts.seed_platform_admin import _HARD_BLOCKED_DB_NAMES
+
+    assert "procureai" not in _HARD_BLOCKED_DB_NAMES
+    args = _args_for(
+        expected_database="procureai",
+        expected_host="127.0.0.1",
+        expected_port=5433,
+    )
+    url = make_url("postgresql+psycopg://u:p@127.0.0.1:5433/procureai")
+    apply_safety_gates(args, url)  # must not raise
 
 
 def test_11c_non_postgres_scheme_rejected() -> None:

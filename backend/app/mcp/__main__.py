@@ -4,9 +4,11 @@ Usage (from backend/):
 
     .venv\\Scripts\\python.exe -m app.mcp
 
-Streamable HTTP transport is wired in the SDK but intentionally not exposed
-from this entry point for the hackathon — stdio is enough for a local MCP
-Inspector / Amber client. Any shift to HTTP must land with authN first.
+Every tool call requires a ProcureAI-issued token (``POST /mcp/tokens``)
+in the ``PROCUREAI_MCP_TOKEN`` environment variable of this process —
+set it in the MCP client's server configuration, never in ``backend/.env``.
+It is verified and re-authorised with the same rules as the HTTP transport
+(``app.mcp.tenant``); without it every tool returns ``unauthorized``.
 """
 
 from __future__ import annotations

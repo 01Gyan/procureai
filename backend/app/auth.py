@@ -336,17 +336,19 @@ def _parse_request_session(
     )
 
 
-def require_session(
+def require_legacy_v1_session(
     request: Request, settings: Settings = Depends(get_settings),
 ) -> SessionUser:
-    """Router-level dependency for legacy business routes.
+    """Router-level dependency for V1-legacy business routes (T31 MVP-3).
 
-    T31 MVP-3 security correction: this dependency accepts ONLY V1
-    (legacy env-slot) sessions. A V2 (DB-backed) session is rejected
-    with 401 here. V2 sessions become usable on business routes once
-    MVP-4 ships the tenant-scope dependency; until then the only
-    endpoints that accept V2 are those that explicitly declare
-    ``require_any_session`` (/auth/me, /auth/logout).
+    Explicit boundary marker: every endpoint still protected by this
+    dependency is on the **legacy** authentication path — V1 env-slot
+    sessions ONLY. A V2 (DB-backed) session is rejected with 401 here;
+    V2 becomes usable on a route once that route migrates to
+    ``require_v2_tenant_scope`` (see ``app/security/tenant_auth.py``).
+
+    The only endpoints that accept V2 today are the ones explicitly
+    wired to ``require_any_session`` (``/auth/me``, ``/auth/logout``).
     """
     user = _parse_request_session(request, settings)
     if user is None or user.legacy_mode is False:
@@ -355,6 +357,13 @@ def require_session(
             detail="authentication_required",
         )
     return user
+
+
+# Backwards-compatible alias: existing business routers import
+# ``require_session``. The explicit name above is preferred for new
+# code and for comments that need to say "legacy V1 only"; both resolve
+# to the same V1-only enforcement.
+require_session = require_legacy_v1_session
 
 
 def require_any_session(
@@ -388,6 +397,14 @@ async def csrf_middleware(request: Request, call_next):
         return await call_next(request)
     # Cookie-issuing auth endpoints: no prior session nonce to double-submit.
     if request.url.path in {"/auth/login", "/auth/login/org"}:
+        return await call_next(request)
+    # Public self-registration + invitation accept (Phase 3.6h). No
+    # session nonce to double-submit; the endpoints have their own
+    # per-IP rate limits inside app/api/registration.py.
+    if (
+        request.url.path == "/register"
+        or request.url.path.startswith("/register/invitations/")
+    ):
         return await call_next(request)
 
     settings = get_settings()
@@ -427,6 +444,7 @@ __all__ = [
     "csrf_middleware",
     "csrf_token_for",
     "require_any_session",
+    "require_legacy_v1_session",
     "require_session",
     "set_auth_cookies",
     "set_auth_cookies_v2",

@@ -193,6 +193,7 @@ export type ProjectStatus = "draft" | "in_review" | "approved" | "archived";
 
 export interface Project {
   id: string;
+  display_id?: string | null;
   name: string;
   description: string | null;
   status: string;
@@ -250,6 +251,7 @@ export function deleteProject(
 
 export interface Supplier {
   id: string;
+  display_id?: string | null;
   name: string;
   contact: string | null;
   created_at: string;
@@ -344,6 +346,7 @@ export type OrganizationStatus = "active" | "suspended";
 
 export interface OrganizationSummary {
   id: string;
+  display_id?: string | null;
   name: string;
   kind: string;
   status: string;
@@ -430,23 +433,324 @@ export function activateOrganization(
   );
 }
 
+// ---- Platform Admin → Users (Phase 3.6d) ----
+// GET /admin/users is Platform Super Admin only, gated server-side.
+// Mirrors backend schemas: UserSummary / MembershipSummary / UserListResponse.
+
+export type UserStatus = "active" | "suspended" | "pending_verification";
+
+export type MembershipRole =
+  | "platform_super_admin"
+  | "support_coordination_admin"
+  | "buyer_owner_admin"
+  | "procurement_officer"
+  | "buyer_approver"
+  | "supplier_owner_admin"
+  | "supplier_quotation_user";
+
+export interface MembershipSummary {
+  organization_id: string;
+  organization_name: string;
+  organization_kind: string;
+  role: string;
+}
+
+export interface UserSummary {
+  id: string;
+  display_id?: string | null;
+  email: string;
+  status: string;
+  created_at: string;
+  memberships: MembershipSummary[];
+}
+
+export interface UserListResponse {
+  items: UserSummary[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface UserListParams {
+  q?: string;
+  organization_id?: string;
+  status?: UserStatus;
+  role?: MembershipRole;
+  page?: number;
+  page_size?: number;
+}
+
+export function listUsers(
+  params: UserListParams = {},
+  signal?: AbortSignal,
+): Promise<UserListResponse> {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set("q", params.q);
+  if (params.organization_id) qs.set("organization_id", params.organization_id);
+  if (params.status) qs.set("status", params.status);
+  if (params.role) qs.set("role", params.role);
+  if (params.page) qs.set("page", String(params.page));
+  if (params.page_size) qs.set("page_size", String(params.page_size));
+  const suffix = qs.toString() ? `?${qs}` : "";
+  return apiGet<UserListResponse>(`/admin/users${suffix}`, { signal });
+}
+
+// Step 10 mutation helpers. `initial_membership` is deliberately NOT exposed
+// here — the dialog UI for it lands in Step 11, so the Step 10 create form
+// is email + password only.
+
+export interface UserCreateRequest {
+  email: string;
+  password: string;
+}
+
+export function createUser(
+  payload: UserCreateRequest,
+  signal?: AbortSignal,
+): Promise<UserSummary> {
+  return apiRequest<UserSummary>("/admin/users", {
+    method: "POST", json: payload, signal,
+  });
+}
+
+export function updateUser(
+  userId: string, email: string, signal?: AbortSignal,
+): Promise<UserSummary> {
+  return apiRequest<UserSummary>(
+    `/admin/users/${userId}`,
+    { method: "PATCH", json: { email }, signal },
+  );
+}
+
+export function suspendUser(
+  userId: string, signal?: AbortSignal,
+): Promise<UserSummary> {
+  return apiRequest<UserSummary>(
+    `/admin/users/${userId}/suspend`,
+    { method: "PATCH", signal },
+  );
+}
+
+export function activateUser(
+  userId: string, signal?: AbortSignal,
+): Promise<UserSummary> {
+  return apiRequest<UserSummary>(
+    `/admin/users/${userId}/activate`,
+    { method: "PATCH", signal },
+  );
+}
+
+// Role → expected organization kind. Mirrors the backend's authoritative
+// _ROLE_KIND matrix in admin.py: used to pre-filter the org dropdown in the
+// add-membership UI, NEVER as a replacement for backend validation.
+export const ROLE_ORG_KIND: Record<MembershipRole, "platform" | "buyer" | "supplier"> = {
+  platform_super_admin: "platform",
+  support_coordination_admin: "platform",
+  buyer_owner_admin: "buyer",
+  procurement_officer: "buyer",
+  buyer_approver: "buyer",
+  supplier_owner_admin: "supplier",
+  supplier_quotation_user: "supplier",
+};
+
+export interface MembershipCreateRequest {
+  organization_id: string;
+  role: MembershipRole;
+}
+
+export function addMembership(
+  userId: string,
+  payload: MembershipCreateRequest,
+  signal?: AbortSignal,
+): Promise<UserSummary> {
+  return apiRequest<UserSummary>(
+    `/admin/users/${userId}/memberships`,
+    { method: "POST", json: payload, signal },
+  );
+}
+
+export function removeMembership(
+  userId: string, organizationId: string, signal?: AbortSignal,
+): Promise<UserSummary> {
+  return apiRequest<UserSummary>(
+    `/admin/users/${userId}/memberships/${organizationId}`,
+    { method: "DELETE", signal },
+  );
+}
+
+// 204 on success; nothing to return.
+export function resetUserPassword(
+  userId: string, password: string, signal?: AbortSignal,
+): Promise<void> {
+  return apiRequest<void>(
+    `/admin/users/${userId}/password-reset`,
+    { method: "POST", json: { password }, signal },
+  );
+}
+
 // loginOrg: V2 DB-backed login. Body shape matches the backend's
-// LoginOrgRequest exactly (extra="forbid" rejects anything else). The
-// server derives the role from DB membership — the client MUST NOT
-// send a role, organization-kind, or any other privileged claim.
-// Session cookie is handled by apiRequest's credentials:"include"; the
-// CSRF token from the response body is stored only in module memory
-// (never localStorage / sessionStorage).
+// LoginOrgRequest (extra="forbid" rejects anything else). The server
+// derives the role from DB membership — the client MUST NOT send a
+// role, organization-kind, or any other privileged claim.
+//
+// organizationId is optional (Phase 3.6h): omit on the first attempt
+// and the backend will either (a) sign the user in to their sole
+// active membership, or (b) return {select: true, memberships: [...]}.
+export interface MembershipOption {
+  organization_id: string;
+  organization_name: string;
+  organization_kind: string;
+  role: string;
+}
+
+export interface LoginOrgResult {
+  csrf_token?: string | null;
+  select?: boolean;
+  memberships?: MembershipOption[];
+}
+
 export async function loginOrg(
   email: string,
   password: string,
-  organizationId: string,
-): Promise<void> {
-  const resp = await apiRequest<LoginResponse>("/auth/login/org", {
+  organizationId?: string,
+  roleGroup?: "super_admin" | "admin" | "buyer" | "supplier",
+): Promise<LoginOrgResult> {
+  const body: Record<string, string> = { email, password };
+  if (organizationId) body.organization_id = organizationId;
+  // The role chosen on /login. The backend signs in only if a DB membership
+  // matches it (else 403 role_not_authorized); it is never proof of a role.
+  if (roleGroup) body.role_group = roleGroup;
+  const resp = await apiRequest<LoginOrgResult>("/auth/login/org", {
     method: "POST",
-    json: { email, password, organization_id: organizationId },
+    json: body,
   });
-  csrfToken = resp?.csrf_token ?? null;
+  if (resp?.csrf_token) csrfToken = resp.csrf_token;
+  return resp ?? {};
+}
+
+// -- Public self-registration (Phase 3.6h) -----------------------------
+export interface RegistrationSubmitInput {
+  kind: "buyer" | "supplier";
+  organization_name: string;
+  full_name: string;
+  email: string;
+  password: string;
+}
+
+export async function submitRegistration(
+  input: RegistrationSubmitInput,
+  signal?: AbortSignal,
+): Promise<{ status: string; message: string }> {
+  return apiRequest<{ status: string; message: string }>("/register", {
+    method: "POST",
+    json: input,
+    signal,
+  });
+}
+
+export interface InvitationPreview {
+  organization_id: string;
+  organization_name: string;
+  organization_kind: string;
+  email: string;
+  role: string;
+  expires_at: string;
+}
+
+export function getInvitationPreview(
+  token: string, signal?: AbortSignal,
+): Promise<InvitationPreview> {
+  return apiGet<InvitationPreview>(
+    `/register/invitations/${encodeURIComponent(token)}`,
+    { signal },
+  );
+}
+
+export function acceptInvitation(
+  token: string, full_name: string, password: string, signal?: AbortSignal,
+): Promise<{ status: string; organization_id: string; user_id: string }> {
+  return apiRequest(
+    `/register/invitations/${encodeURIComponent(token)}/accept`,
+    { method: "POST", json: { full_name, password }, signal },
+  );
+}
+
+// -- Admin registrations + invitations ---------------------------------
+export interface AdminRegistration {
+  id: string;
+  kind: string;
+  organization_name: string;
+  applicant_full_name: string;
+  applicant_email: string;
+  status: string;
+  rejection_reason: string | null;
+  submitted_at: string;
+  reviewed_at: string | null;
+  approved_organization_id: string | null;
+  approved_user_id: string | null;
+}
+
+export interface AdminRegistrationList {
+  items: AdminRegistration[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export function listRegistrations(
+  params: { status?: string; kind?: string; q?: string; page?: number; page_size?: number } = {},
+  signal?: AbortSignal,
+): Promise<AdminRegistrationList> {
+  const qs = new URLSearchParams();
+  if (params.status) qs.set("status", params.status);
+  if (params.kind) qs.set("kind", params.kind);
+  if (params.q) qs.set("q", params.q);
+  if (params.page) qs.set("page", String(params.page));
+  if (params.page_size) qs.set("page_size", String(params.page_size));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiGet<AdminRegistrationList>(`/admin/registrations${suffix}`, { signal });
+}
+
+export function approveRegistration(
+  id: string, signal?: AbortSignal,
+): Promise<AdminRegistration> {
+  return apiRequest<AdminRegistration>(
+    `/admin/registrations/${id}/approve`, { method: "POST", signal },
+  );
+}
+
+export function rejectRegistration(
+  id: string, reason: string, signal?: AbortSignal,
+): Promise<AdminRegistration> {
+  return apiRequest<AdminRegistration>(
+    `/admin/registrations/${id}/reject`,
+    { method: "POST", json: { reason }, signal },
+  );
+}
+
+export interface CreateInvitationInput {
+  organization_id: string;
+  email: string;
+  role: string;
+}
+
+export interface CreateInvitationResult {
+  invitation_id: string;
+  token: string;
+  expires_at: string;
+  organization_id: string;
+  email: string;
+  role: string;
+}
+
+export function createInvitation(
+  input: CreateInvitationInput, signal?: AbortSignal,
+): Promise<CreateInvitationResult> {
+  return apiRequest<CreateInvitationResult>(
+    "/admin/invitations", { method: "POST", json: input, signal },
+  );
 }
 
 export async function logout(): Promise<void> {
@@ -550,6 +854,7 @@ export function seedProjectAttributes(
 /** Per-project document listing. ``storage_ref`` is intentionally not returned. */
 export interface DocumentSummary {
   id: string;
+  display_id?: string | null;
   project_id: string;
   type: string;
   filename: string;
@@ -623,6 +928,18 @@ export function documentContentUrl(
 ): string {
   const base = getApiBaseUrl().replace(/\/+$/, "");
   return `${base}/projects/${projectId}/documents/${documentId}/content`;
+}
+
+/** Absolute URL for downloading a project document's original bytes as an
+ * attachment (any file type — CSV / XLSX / DOCX / PDF). Unlike the content
+ * URL (PDF-only inline preview), this is served with Content-Disposition:
+ * attachment, so a plain anchor triggers a download. */
+export function documentDownloadUrl(
+  projectId: string,
+  documentId: string,
+): string {
+  const base = getApiBaseUrl().replace(/\/+$/, "");
+  return `${base}/projects/${projectId}/documents/${documentId}/download`;
 }
 
 // ---- BidLevel ----
@@ -1125,6 +1442,33 @@ export function listAnomalyFlags(
   return apiGet<AnomalyFlagListResult>(`/projects/${projectId}/anomaly-flags`, { signal });
 }
 
+
+// ---- Evaluation summary status -------------------------------------------
+
+export type EvaluationRunStatus =
+  | "queued" | "running" | "completed" | "failed" | "retrying";
+
+export interface EvaluationCheckStatus {
+  status: EvaluationRunStatus;
+  finished_at: string | null;
+  error_code: string | null;
+}
+
+export interface EvaluationStatusResult {
+  speccheck: EvaluationCheckStatus | null;
+  price_anomaly: EvaluationCheckStatus | null;
+}
+
+export function getProjectEvaluationStatus(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<EvaluationStatusResult> {
+  return apiGet<EvaluationStatusResult>(
+    `/projects/${projectId}/evaluation-status`,
+    { signal },
+  );
+}
+
 export interface AnomalyScanResult {
   project_id: string;
   mode: string;
@@ -1164,4 +1508,628 @@ export function reviewAnomalyFlag(
     json: payload,
     signal,
   });
+}
+
+// ---------- Audit history (T31 Phase 3.6f) --------------------------------
+
+export interface AuditEventRead {
+  id: string;
+  occurred_at: string;
+  actor_user_id: string | null;
+  actor_role: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  event_metadata: Record<string, unknown>;
+  request_id: string | null;
+}
+
+export interface AuditListParams {
+  limit?: number;
+  offset?: number;
+  entity_type?: string;
+  entity_id?: string;
+  action?: string;
+}
+
+export function listAuditEvents(
+  params: AuditListParams = {},
+  signal?: AbortSignal,
+): Promise<AuditEventRead[]> {
+  const qs = new URLSearchParams();
+  if (params.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params.offset !== undefined) qs.set("offset", String(params.offset));
+  if (params.entity_type) qs.set("entity_type", params.entity_type);
+  if (params.entity_id) qs.set("entity_id", params.entity_id);
+  if (params.action) qs.set("action", params.action);
+  const suffix = qs.toString();
+  return apiRequest<AuditEventRead[]>(
+    `/audit-events${suffix ? `?${suffix}` : ""}`,
+    { method: "GET", signal },
+  );
+}
+
+// ---- Platform Admin workspace (dashboards): overview, invitations, audit, settings ----
+// Gating is server-side: overview + invitations for Super Admin and Admin;
+// members, audit and settings are Super Admin only (403 for Admin).
+
+function query(params: Record<string, string | number | undefined | null>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
+export interface PlatformActivityItem {
+  occurred_at: string;
+  action: string;
+  entity_type: string;
+  organization_name: string | null;
+  actor_role: string | null;
+}
+
+export interface PlatformOverview {
+  users_by_status: Record<string, number>;
+  registrations_by_status: Record<string, number>;
+  invitations_by_status: Record<string, number>;
+  /** null for Admin — the platform-wide activity feed is Super Admin only. */
+  recent_activity: PlatformActivityItem[] | null;
+}
+
+export function getPlatformOverview(signal?: AbortSignal): Promise<PlatformOverview> {
+  return apiGet<PlatformOverview>("/admin/overview", { signal });
+}
+
+export type InvitationStatus = "pending" | "accepted" | "expired" | "revoked";
+
+export interface InvitationRow {
+  id: string;
+  organization_id: string;
+  organization_name: string | null;
+  organization_kind: string | null;
+  email: string;
+  role: string;
+  status: InvitationStatus;
+  expires_at: string;
+  used_at: string | null;
+  created_at: string;
+}
+
+export interface Paged<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export function listInvitations(
+  params: { status?: InvitationStatus | ""; q?: string; page?: number; page_size?: number } = {},
+  signal?: AbortSignal,
+): Promise<Paged<InvitationRow>> {
+  return apiGet<Paged<InvitationRow>>(`/admin/invitations${query(params)}`, { signal });
+}
+
+export function revokeInvitation(id: string): Promise<InvitationRow> {
+  return apiRequest<InvitationRow>(`/admin/invitations/${encodeURIComponent(id)}/revoke`, { method: "POST" });
+}
+
+export interface OrganizationMember {
+  user_id: string;
+  email: string;
+  user_status: string;
+  role: string;
+}
+
+export function listOrganizationMembers(orgId: string, signal?: AbortSignal): Promise<OrganizationMember[]> {
+  return apiGet<OrganizationMember[]>(`/admin/organizations/${encodeURIComponent(orgId)}/members`, { signal });
+}
+
+export interface PlatformAuditRow {
+  id: string;
+  occurred_at: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  organization_id: string;
+  organization_name: string | null;
+  actor_email: string | null;
+  actor_role: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export function listPlatformAudit(
+  params: { action?: string; entity_type?: string; organization_id?: string; since?: string; until?: string;
+            page?: number; page_size?: number } = {},
+  signal?: AbortSignal,
+): Promise<Paged<PlatformAuditRow>> {
+  return apiGet<Paged<PlatformAuditRow>>(`/admin/audit-events${query(params)}`, { signal });
+}
+
+export interface PlatformSettings {
+  app_env: string;
+  session_ttl_seconds: number;
+  mcp_http_enabled: boolean;
+  mcp_tokens_configured: boolean;
+  mcp_token_ttl_seconds: number;
+  mcp_required_scopes: string[];
+  allowed_origins: string[];
+}
+
+export function getPlatformSettings(signal?: AbortSignal): Promise<PlatformSettings> {
+  return apiGet<PlatformSettings>("/admin/settings", { signal });
+}
+
+export interface SystemHealth {
+  database: { ok: boolean };
+  ocr: { available: boolean; reason: string; engine: string };
+  worker: { last_async_start: string | null; active_runs: number | null; note: string };
+  specialists: { name: string; task: string; version: string; local: boolean; model_kind: string;
+                 mcp_tool: string | null; writes: boolean }[];
+  llm: { used: boolean; note: string };
+}
+
+export function getSystemHealth(signal?: AbortSignal): Promise<SystemHealth> {
+  return apiGet<SystemHealth>("/platform-ops/system-health", { signal });
+}
+
+// ---- T26 evidence location: re-checks a quoted text against the stored extraction ----
+export interface EvidenceLocation {
+  document_id: string;
+  filename: string;
+  verification: "located" | "not_located" | "unreadable" | "reference_only" | "external_unverified";
+  page_no: number | null;
+  excerpt: string | null;
+  note: string | null;
+}
+
+export function locateEvidence(
+  documentId: string, text: string, pageNo?: number | null, signal?: AbortSignal,
+): Promise<EvidenceLocation> {
+  const qs = new URLSearchParams({ text: text.slice(0, 500) });
+  if (pageNo) qs.set("page_no", String(pageNo));
+  return apiGet<EvidenceLocation>(`/documents/${encodeURIComponent(documentId)}/locate?${qs}`, { signal });
+}
+
+// ---- T20–T25 specialists (buyer, read-only preview; nothing is written) ----
+export interface SpecialistInfo {
+  name: string;
+  task: string;
+  version: string;
+  description: string;
+  method: string;
+  model_kind: string;
+  local: boolean;
+  requires_project: boolean;
+  writes: boolean;
+  mcp_tool: string | null;
+  disclaimer: string;
+}
+
+export interface SpecialistEnvelope {
+  specialist: string;
+  specialist_version: string;
+  status: "ok" | "partial" | "failed";
+  confidence: string | number | null;
+  confidence_note: string | null;
+  evidence: { kind: string; label: string | null; source_ref: Record<string, unknown> | null }[];
+  warnings: string[];
+  unknowns: { field_name: string; reason: string }[];
+  human_escalation_required: boolean;
+  error: { code: string; message: string } | null;
+  disclaimer: string;
+  payload: (Record<string, unknown> & {
+    assumptions?: string[]; limitations?: string[]; human_review_reasons?: string[];
+  }) | null;
+}
+
+export function listSpecialists(signal?: AbortSignal): Promise<SpecialistInfo[]> {
+  return apiGet<SpecialistInfo[]>("/specialists", { signal });
+}
+
+export function previewSpecialist(
+  projectId: string, agent: string, params: Record<string, unknown> = {},
+): Promise<SpecialistEnvelope> {
+  return apiRequest<SpecialistEnvelope>(
+    `/projects/${encodeURIComponent(projectId)}/specialists/${encodeURIComponent(agent)}/preview`,
+    { method: "POST", json: { params } },
+  );
+}
+
+// ---- Supplier workspace (own organisation only; server scopes every query) ----
+export interface SupplierOpportunity {
+  access_id: string;
+  project_id: string;
+  project_name: string;
+  buyer_name: string;
+  status: string;
+  message: string | null;
+  response_due_at: string | null;
+  share_compliance_feedback: boolean;
+  invited_at: string | null;
+  submitted_at: string | null;
+}
+
+export function listSupplierOpportunities(signal?: AbortSignal): Promise<SupplierOpportunity[]> {
+  return apiGet<SupplierOpportunity[]>("/supplier/opportunities", { signal });
+}
+
+export function respondSupplierOpportunity(accessId: string, accept: boolean): Promise<SupplierOpportunity> {
+  return apiRequest<SupplierOpportunity>(`/supplier/opportunities/${encodeURIComponent(accessId)}/respond`,
+    { method: "POST", json: { accept } });
+}
+
+export interface SupplierBoqLine {
+  id: string;
+  line_no: number;
+  item_code: string | null;
+  description: string | null;
+  specification: string | null;
+  quantity: string | null;
+  unit: string | null;
+  requirements: Record<string, unknown>;
+  mandatory: string[];
+}
+
+export interface SupplierSubmission { id: string; filename: string; parse_status: string; created_at: string }
+
+export interface SupplierMessage {
+  id: string;
+  kind: string;
+  direction: "supplier_to_buyer" | "buyer_to_supplier";
+  subject: string;
+  body: string;
+  boq_item_id: string | null;
+  response: string | null;
+  responded_at: string | null;
+  created_at: string;
+}
+
+export interface DeliveryCommitmentInput {
+  boq_item_id: string;
+  committed_delivery_date: string;
+  lead_time_weeks?: number | null;
+  notes?: string | null;
+}
+export interface DeliveryCommitment extends DeliveryCommitmentInput { id: string }
+
+export interface SupplierFeedback {
+  boq_line_no: number | null;
+  quote_line_no: number;
+  attribute: string;
+  required_value: string;
+  quoted_value: string | null;
+  result: string;
+  reason: string;
+  mandatory: boolean;
+}
+
+export type CredentialCategory = "license" | "certification" | "insurance" | "financial" | "legal" | "safety" | "other";
+export interface SupplierCredentialInput {
+  category: CredentialCategory;
+  title: string;
+  issuer?: string | null;
+  reference_no?: string | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  source_url?: string | null;
+  notes?: string | null;
+}
+export interface SupplierCredential extends SupplierCredentialInput { id: string }
+
+const opp = (id: string) => `/supplier/opportunities/${encodeURIComponent(id)}`;
+
+export const supplierPortal = {
+  boq: (id: string, signal?: AbortSignal) => apiGet<SupplierBoqLine[]>(`${opp(id)}/boq`, { signal }),
+  submissions: (id: string, signal?: AbortSignal) => apiGet<SupplierSubmission[]>(`${opp(id)}/submissions`, { signal }),
+  submit: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return apiRequest<SupplierSubmission>(`${opp(id)}/submissions`, { method: "POST", body: form });
+  },
+  messages: (id: string, signal?: AbortSignal) => apiGet<SupplierMessage[]>(`${opp(id)}/messages`, { signal }),
+  ask: (id: string, input: { subject: string; body: string; boq_item_id?: string | null }) =>
+    apiRequest<SupplierMessage>(`${opp(id)}/clarifications`, { method: "POST", json: input }),
+  reply: (messageId: string, response: string) =>
+    apiRequest<SupplierMessage>(`/supplier/messages/${encodeURIComponent(messageId)}/respond`,
+      { method: "POST", json: { response } }),
+  commitments: (id: string, signal?: AbortSignal) => apiGet<DeliveryCommitment[]>(`${opp(id)}/commitments`, { signal }),
+  commit: (id: string, input: DeliveryCommitmentInput) =>
+    apiRequest<DeliveryCommitment>(`${opp(id)}/commitments`, { method: "PUT", json: input }),
+  feedback: (id: string, signal?: AbortSignal) => apiGet<SupplierFeedback[]>(`${opp(id)}/compliance-feedback`, { signal }),
+  credentials: (signal?: AbortSignal) => apiGet<SupplierCredential[]>("/supplier/credentials", { signal }),
+  addCredential: (input: SupplierCredentialInput) =>
+    apiRequest<SupplierCredential>("/supplier/credentials", { method: "POST", json: input }),
+  renameOrganization: (name: string) =>
+    apiRequest<SupplierProfile>("/supplier/profile", { method: "PATCH", json: { name } }),
+};
+
+export interface DashboardSummary { documents: number; open_flags: number }
+
+export function getDashboardSummary(signal?: AbortSignal): Promise<DashboardSummary> {
+  return apiGet<DashboardSummary>("/dashboard/summary", { signal });
+}
+
+// ---- Super Admin: projects across all Buyer organisations (read-only; 403 for Admin) ----
+export type ProjectStatusValue = "draft" | "in_review" | "approved" | "archived";
+
+export interface AdminProjectRow {
+  id: string;
+  name: string;
+  status: string;
+  organization_id: string;
+  organization_name: string;
+  owner_email: string | null;
+  created_at: string;
+  updated_at: string;
+  boq_items: number;
+  documents: number;
+}
+
+export interface AdminProjectList extends Paged<AdminProjectRow> {
+  by_status: Record<string, number>;
+}
+
+export function listAdminProjects(
+  params: { q?: string; organization_id?: string; status?: ProjectStatusValue | ""; page?: number; page_size?: number } = {},
+  signal?: AbortSignal,
+): Promise<AdminProjectList> {
+  return apiGet<AdminProjectList>(`/admin/projects${query(params)}`, { signal });
+}
+
+export interface AdminProjectDetail {
+  id: string;
+  name: string;
+  description: string | null;
+  status: string;
+  organization_id: string;
+  organization_name: string;
+  owner_email: string | null;
+  created_at: string;
+  updated_at: string;
+  counts: Record<string, number>;
+  boq: { line_no: number; item_code: string | null; description: string | null; quantity: string | null; unit: string | null }[];
+  boq_truncated: boolean;
+  documents: { id: string; filename: string; type: string; parse_status: string; uploader_organization_name: string | null; created_at: string }[];
+  quotations: { supplier_name: string | null; lines: number; documents: string[] }[];
+  compliance_by_result: Record<string, number>;
+  compliance_overrides: { attribute: string; result: string; override_result: string | null; override_reason: string | null;
+                          reviewed_by: string | null; reviewed_at: string | null }[];
+  anomaly_by_status: Record<string, number>;
+  anomaly_flags: { method: string; score: number | null; status: string; reason: string | null }[];
+  reviews: { supplier_name: string | null; decision: string; reviewer: string | null; notes: string | null; created_at: string }[];
+  audit: { occurred_at: string; action: string; entity_type: string; actor_email: string | null; actor_role: string | null }[];
+  specialist_runs: { available: boolean; reason?: string;
+                     runs?: { agent: string; status: string; confidence: number | null; human_review_required: boolean; finished_at: string | null }[] };
+}
+
+export function getAdminProject(id: string, signal?: AbortSignal): Promise<AdminProjectDetail> {
+  return apiGet<AdminProjectDetail>(`/admin/projects/${encodeURIComponent(id)}`, { signal });
+}
+
+// ---- Buyer ↔ supplier collaboration + schedule inputs (tables from migration 0013; 503 until applied) ----
+export interface SupplierAccess {
+  id: string;
+  project_id: string;
+  supplier_organization_id: string;
+  supplier_id: string | null;
+  status: string;
+  message: string | null;
+  response_due_at: string | null;
+  share_compliance_feedback: boolean;
+  responded_at: string | null;
+  submitted_at: string | null;
+  supplier_name: string | null;
+}
+export interface ProjectSupplierMessage extends SupplierMessage { access_id: string; project_id: string }
+export interface ProjectCommitment {
+  id: string; access_id: string; boq_item_id: string; committed_delivery_date: string;
+  lead_time_weeks: number | null; notes: string | null; updated_at: string | null;
+}
+export interface Milestone { id: string; name: string; due_date: string; notes: string | null; boq_item_ids: string[] }
+export interface DeliveryRecordInput {
+  supplier_id?: string | null; project_id?: string | null; boq_item_id?: string | null; category?: string | null;
+  description?: string | null; quantity?: string | null; ordered_on: string; promised_on?: string | null;
+  delivered_on?: string | null; notes?: string | null;
+}
+export interface DeliveryRecord extends DeliveryRecordInput { id: string; source: string }
+
+const proj = (id: string) => `/projects/${encodeURIComponent(id)}`;
+
+export const buyerCollab = {
+  supplierOrgs: (signal?: AbortSignal) => apiGet<{ id: string; name: string }[]>("/supplier-organizations", { signal }),
+  access: (projectId: string, signal?: AbortSignal) => apiGet<SupplierAccess[]>(`${proj(projectId)}/supplier-access`, { signal }),
+  invite: (projectId: string, input: { supplier_organization_id: string; message?: string | null;
+    response_due_at?: string | null; share_compliance_feedback?: boolean }) =>
+    apiRequest<SupplierAccess>(`${proj(projectId)}/supplier-access`, { method: "POST", json: input }),
+  patchAccess: (accessId: string, input: { share_compliance_feedback?: boolean }) =>
+    apiRequest<SupplierAccess>(`/supplier-access/${encodeURIComponent(accessId)}`, { method: "PATCH", json: input }),
+  messages: (projectId: string, signal?: AbortSignal) =>
+    apiGet<ProjectSupplierMessage[]>(`${proj(projectId)}/supplier-messages`, { signal }),
+  requestAction: (accessId: string, input: { subject: string; body: string; boq_item_id?: string | null }) =>
+    apiRequest<ProjectSupplierMessage>(`/supplier-access/${encodeURIComponent(accessId)}/delivery-actions`,
+      { method: "POST", json: input }),
+  respond: (messageId: string, response: string) =>
+    apiRequest<ProjectSupplierMessage>(`/supplier-messages/${encodeURIComponent(messageId)}/respond`,
+      { method: "POST", json: { response } }),
+  commitments: (projectId: string, signal?: AbortSignal) =>
+    apiGet<ProjectCommitment[]>(`${proj(projectId)}/delivery-commitments`, { signal }),
+  milestones: (projectId: string, signal?: AbortSignal) => apiGet<Milestone[]>(`${proj(projectId)}/milestones`, { signal }),
+  addMilestone: (projectId: string, input: { name: string; due_date: string; notes?: string | null; boq_item_ids: string[] }) =>
+    apiRequest<Milestone>(`${proj(projectId)}/milestones`, { method: "POST", json: input }),
+  deliveries: (signal?: AbortSignal) => apiGet<DeliveryRecord[]>("/delivery-records", { signal }),
+  addDelivery: (input: DeliveryRecordInput) =>
+    apiRequest<DeliveryRecord>("/delivery-records", { method: "POST", json: input }),
+};
+
+/** True when the API says the feature's tables (migration 0013) are not in the database yet. */
+export function isPendingMigration(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 503;
+}
+
+export interface SupplierProfile {
+  organization_id: string; name: string; status: string; created_at: string; your_role: string; member_count: number;
+}
+export function getSupplierProfile(signal?: AbortSignal): Promise<SupplierProfile> {
+  return apiGet<SupplierProfile>("/supplier/profile", { signal });
+}
+
+// ---- §13 Procurement Report ----
+// The report composes the authoritative payloads already defined above; it
+// adds only a header, a ranking ordering over DecisionTrace scores, honest
+// unresolved-item counts and a final summary. Nothing is recomputed client-side.
+
+export interface ReportMeta {
+  project_id: string;
+  project_name: string;
+  generated_at: string;
+  source_version: string;
+  disclaimer: string;
+}
+
+export interface ReportOverview {
+  status: string;
+  boq_item_count: number;
+  supplier_count: number;
+  document_count: number;
+  match_count: number;
+  compliance_check_count: number;
+  open_anomaly_count: number;
+  review_count: number;
+}
+
+export interface SectionAvailability {
+  available: boolean;
+  reason: string | null;
+  detail: string | null;
+}
+
+export interface ReportRanking {
+  supplier_id: string;
+  supplier_name: string;
+  eligibility_status: string;
+  scoreable: boolean;
+  weighted_score: string | null;
+  rank: number | null;
+  not_ranked_reason: string | null;
+}
+
+export interface ReportUnresolved {
+  non_compliant_checks: number;
+  unknown_checks: number;
+  open_anomaly_flags: number;
+  suppliers_pending_eligibility: number;
+  suppliers_with_uncomputable_score: number;
+  suppliers_without_human_review: number;
+}
+
+export interface ReportFinalSummary {
+  cost_basis: string;
+  suppliers_total: number;
+  suppliers_eligible: number;
+  suppliers_scoreable: number;
+  suppliers_ranked: number;
+  top_ranked_supplier_id: string | null;
+  top_ranked_supplier_name: string | null;
+  human_approvals_recorded: number;
+  note: string;
+}
+
+export interface ProcurementReport {
+  meta: ReportMeta;
+  overview: ReportOverview;
+  requirements: BoqItemRead[];
+  suppliers: Supplier[];
+  matches: MatchListResult;
+  bidlevel: BidLevelResponse;
+  compliance: ComplianceCheckListResult;
+  schedule: SectionAvailability;
+  risk: RiskGraphResponse;
+  anomalies: AnomalyFlagListResult;
+  scores: ScoresResponse;
+  ranking: ReportRanking[];
+  reviews: ReviewListResponse;
+  unresolved: ReportUnresolved;
+  final_summary: ReportFinalSummary;
+}
+
+export function getProjectReport(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<ProcurementReport> {
+  return apiGet<ProcurementReport>(`/projects/${projectId}/report`, { signal });
+}
+
+// ---- Buyer account & organization (account-level, tenant-scoped) ----
+export interface AccountOrganization {
+  display_id?: string | null;
+  name: string;
+  kind: string;
+  status: string;
+  created_at: string;
+  member_count: number;
+  can_edit: boolean;
+}
+
+export interface AccountProfile {
+  display_id?: string | null;
+  email: string;
+  role: string;
+  status: string;
+  organization: AccountOrganization;
+}
+
+export function getAccountProfile(signal?: AbortSignal): Promise<AccountProfile> {
+  return apiGet<AccountProfile>("/account/profile", { signal });
+}
+
+export function renameOrganization(
+  name: string,
+  signal?: AbortSignal,
+): Promise<AccountOrganization> {
+  return apiRequest<AccountOrganization>("/account/organization", {
+    method: "PATCH",
+    json: { name },
+    signal,
+  });
+}
+
+// ---- B04: automated BOQ validation (computed on read) ----
+export interface BoqFinding {
+  code: string;
+  severity: "blocking" | "warning";
+  message: string;
+  field: string | null;
+  detail?: unknown;
+}
+
+export interface BoqItemValidation {
+  boq_item_id: string;
+  line_no: number;
+  item_code: string | null;
+  description: string | null;
+  status: "ok" | "review";
+  confidence: "high" | "medium" | "low";
+  auto_accept: boolean;
+  has_source_evidence: boolean;
+  source_page: number | null;
+  source_line: number | null;
+  findings: BoqFinding[];
+}
+
+export interface BoqValidation {
+  project_id: string;
+  total_items: number;
+  auto_accepted: number;
+  needs_review: number;
+  items: BoqItemValidation[];
+  project_findings: BoqFinding[];
+  disclaimer: string;
+}
+
+export function getBoqValidation(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<BoqValidation> {
+  return apiGet<BoqValidation>(`/projects/${projectId}/boq-validation`, { signal });
 }

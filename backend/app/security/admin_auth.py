@@ -1,7 +1,15 @@
-"""Platform Super Admin authorization dependency (T31 MVP-3 Phase 3.6a).
+"""Platform authorization dependencies (T31 MVP-3 Phase 3.6a).
 
-A FastAPI dependency that admits ONLY an active Platform Super Admin
-holding a valid V2 session cookie. Every failure path collapses to the
+Role hierarchy on the one platform organization:
+
+* ``platform_super_admin`` (Super Admin, exactly one) —
+  ``require_platform_super_admin`` admits ONLY this role. Every endpoint that
+  changes organizations, users or memberships keeps this gate.
+* ``support_coordination_admin`` (Admin) — ``require_platform_admin`` admits
+  Super Admin OR Admin. Used only for explicitly delegated operations:
+  read-only admin views and buyer/supplier registration review + invitations.
+
+Both admit only an active platform user holding a valid V2 session cookie. Every failure path collapses to the
 same generic 403 so a caller cannot enumerate which gate rejected them.
 
 The dependency re-reads the user, organization, and membership rows on
@@ -42,6 +50,13 @@ _REJECT = HTTPException(
 )
 
 
+SUPER_ADMIN_ROLES = frozenset({MembershipRole.PLATFORM_SUPER_ADMIN.value})
+PLATFORM_ADMIN_ROLES = frozenset({
+    MembershipRole.PLATFORM_SUPER_ADMIN.value,
+    MembershipRole.SUPPORT_COORDINATION_ADMIN.value,
+})
+
+
 def require_platform_super_admin(
     request: Request,
     settings: Settings = Depends(get_settings),
@@ -49,9 +64,24 @@ def require_platform_super_admin(
 ) -> SessionUser:
     """Admit the request iff the signed V2 session AND the current DB
     state agree that the caller is an active Platform Super Admin of the
-    one platform organization.
+    one platform organization."""
+    return _require_platform_role(request, settings, db, SUPER_ADMIN_ROLES)
 
-    Order of checks is deliberate: cheap signature / schema checks first,
+
+def require_platform_admin(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> SessionUser:
+    """Admit an active Super Admin OR Admin (``support_coordination_admin``)
+    of the platform organization. Never admits buyer or supplier roles."""
+    return _require_platform_role(request, settings, db, PLATFORM_ADMIN_ROLES)
+
+
+def _require_platform_role(
+    request: Request, settings: Settings, db: Session, allowed: frozenset[str],
+) -> SessionUser:
+    """Order of checks is deliberate: cheap signature / schema checks first,
     then the three DB lookups (user, org, membership). Each check that
     fails raises the same generic 403.
     """
@@ -63,8 +93,8 @@ def require_platform_super_admin(
     # 2. V1 (legacy env-slot) sessions are refused outright.
     if user.legacy_mode is True:
         raise _REJECT
-    # 3. Role from the SIGNED cookie must be exactly platform_super_admin.
-    if user.role != MembershipRole.PLATFORM_SUPER_ADMIN.value:
+    # 3. Role from the SIGNED cookie must be one of the allowed platform roles.
+    if user.role not in allowed:
         raise _REJECT
     # 4. V2 must carry both identifiers. _read_v2_payload already enforces
     #    this at parse time; this is defence-in-depth.
@@ -85,8 +115,8 @@ def require_platform_super_admin(
     if db_user is None or db_user.status != UserStatus.ACTIVE.value:
         raise _REJECT
 
-    # 7. Membership must still exist, bind THIS (user, org), and carry
-    #    the platform_super_admin role. A role downgrade without session
+    # 7. Membership must still exist, bind THIS (user, org), and carry the
+    #    SAME role the cookie was signed with. A role change without session
     #    revocation is caught here.
     membership = db.get(
         OrganizationMembership, (user.user_id, user.current_org_id)
@@ -95,11 +125,16 @@ def require_platform_super_admin(
         membership is None
         or membership.user_id != user.user_id
         or membership.organization_id != user.current_org_id
-        or membership.role != MembershipRole.PLATFORM_SUPER_ADMIN.value
+        or membership.role != user.role
     ):
         raise _REJECT
 
     return user
 
 
-__all__ = ["require_platform_super_admin"]
+__all__ = [
+    "PLATFORM_ADMIN_ROLES",
+    "SUPER_ADMIN_ROLES",
+    "require_platform_admin",
+    "require_platform_super_admin",
+]

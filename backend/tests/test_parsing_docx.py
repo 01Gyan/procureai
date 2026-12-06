@@ -242,7 +242,7 @@ def _docx_bytes(tmp_path: Path, rows: list[list[str]]) -> bytes:
 
 
 def test_http_upload_extract_parse_docx_persists_and_is_idempotent(
-    client, db_session, tmp_path,
+    client, v2_buyer_client, db_session, tmp_path,
 ):
     from uuid import UUID
     from sqlalchemy import select
@@ -256,10 +256,10 @@ def test_http_upload_extract_parse_docx_persists_and_is_idempotent(
         ["3", "Earth pit", "2", "Nos", "7500", "15000"],
     ]
 
-    proj = client.post("/projects", json={"name": "docx-e2e"})
+    proj = v2_buyer_client.post("/projects", json={"name": "docx-e2e"})
     pid = proj.json()["id"]
 
-    upload = client.post(
+    upload = v2_buyer_client.post(
         "/documents",
         data={"project_id": pid, "type": "boq"},
         files={"file": ("boq.docx", _docx_bytes(tmp_path, rows),
@@ -269,11 +269,11 @@ def test_http_upload_extract_parse_docx_persists_and_is_idempotent(
     doc_id = upload.json()["id"]
     assert upload.json()["storage_ref"].endswith(".docx")
 
-    ex = client.post(f"/documents/{doc_id}/extract")
+    ex = v2_buyer_client.post(f"/documents/{doc_id}/extract")
     assert ex.status_code == 200, ex.text
     assert ex.json()["parse_status"] == "parsed"
 
-    parse = client.post(f"/documents/{doc_id}/parse-items")
+    parse = v2_buyer_client.post(f"/documents/{doc_id}/parse-items")
     assert parse.status_code == 200, parse.text
     body = parse.json()
     assert body["items_count"] == 3  # 3 priced + 1 parent skipped
@@ -288,7 +288,7 @@ def test_http_upload_extract_parse_docx_persists_and_is_idempotent(
         assert r.source_ref["filename"] == "boq.docx"
 
     # Re-parse — still 3 rows, no duplicates.
-    parse2 = client.post(f"/documents/{doc_id}/parse-items")
+    parse2 = v2_buyer_client.post(f"/documents/{doc_id}/parse-items")
     assert parse2.status_code == 200
     assert parse2.json()["items_count"] == 3
     rows_db2 = db_session.scalars(
@@ -297,16 +297,16 @@ def test_http_upload_extract_parse_docx_persists_and_is_idempotent(
     assert len(rows_db2) == 3
 
 
-def test_http_doc_upload_extract_returns_legacy_doc_message(client, tmp_path):
-    proj = client.post("/projects", json={"name": "doc-legacy"})
+def test_http_doc_upload_extract_returns_legacy_doc_message(client, v2_buyer_client, tmp_path):
+    proj = v2_buyer_client.post("/projects", json={"name": "doc-legacy"})
     pid = proj.json()["id"]
-    up = client.post(
+    up = v2_buyer_client.post(
         "/documents",
         data={"project_id": pid, "type": "boq"},
         files={"file": ("legacy.doc", b"\xd0\xcf\x11\xe0 fake", "application/msword")},
     )
     assert up.status_code == 201
-    ex = client.post(f"/documents/{up.json()['id']}/extract")
+    ex = v2_buyer_client.post(f"/documents/{up.json()['id']}/extract")
     assert ex.status_code == 200
     body = ex.json()
     assert body["parse_status"] == "failed"

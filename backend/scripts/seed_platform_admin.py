@@ -59,11 +59,14 @@ from app.models.organization_membership import (
 from app.models.user import User, UserStatus
 from app.security.passwords import hash_password
 
-# Hard-blocked DB name. Operator cannot override this even by passing
-# ``--expected-database procureai`` — extending to any production
-# name would require a separate explicit flag that is intentionally
-# NOT implemented here, so this script can never touch the live app DB.
-_HARD_BLOCKED_DB_NAMES = frozenset({"procureai"})
+# Hard-blocked DB names. Under the single-database policy ``procureai`` is
+# the one and only target, so the blocklist is empty. The mechanism is
+# kept wired up so a future production-only name can be added back here
+# without restructuring the gate. The other safety gates (explicit
+# ``--confirm-target-db``, exact ``--expected-database`` match, optional
+# ``--expected-host`` / ``--expected-port``, allowed URL scheme) are
+# unchanged.
+_HARD_BLOCKED_DB_NAMES: frozenset[str] = frozenset()
 _ALLOWED_URL_SCHEMES = frozenset({"postgresql+psycopg"})
 _DEFAULT_MIN_PASSWORD_LEN = 5
 _DEFAULT_ORG_NAME = "ProcureAI Platform"

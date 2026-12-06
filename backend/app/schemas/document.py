@@ -10,6 +10,7 @@ class DocumentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    display_id: str | None = None
     project_id: UUID
     type: str
     filename: str
@@ -24,6 +25,7 @@ class DocumentSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    display_id: str | None = None
     project_id: UUID
     type: str
     filename: str

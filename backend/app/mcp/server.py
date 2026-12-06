@@ -10,17 +10,19 @@ Each tool returns :class:`app.schemas.envelope.Envelope` with
 ``model_info.local=True`` and ``approx_cost_usd=Decimal("0.00")`` because
 nothing here invokes an LLM.
 
-shortcut: tools are read-only — no authN/authZ. Any future write tool
-MUST land with a token verifier and MUST flip ``IDENTITY_VERIFIED`` through
-``app.schemas.review`` when the caller is authenticated. Do not claim
-offline / authenticated MCP until those are in.
+Authorization: every tool call is gated by ``app.mcp.tenant.authorize``
+(signed token with user / organization / role claims, re-checked against
+the DB with the T31 rules, per-tool role allow-list), and every project id
+is checked against the token's organization. No tool accepts an
+organization id or role argument. Tokens are issued by ``POST /mcp/tokens``
+behind an authenticated T31 session.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID
 
 logger = logging.getLogger(__name__)
@@ -33,8 +35,10 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db.session import SessionLocal
 from app.mcp.auth import BearerTokenVerifier
+from app.mcp.tenant import authorize, http_token, stdio_token
 from app.models.compliance_check import ComplianceCheck
 from app.models.project import Project
+from app.security.tenant_auth import TenantAccessDenied
 from app.schemas.envelope import (
     Envelope,
     EnvelopeStatus,
@@ -662,50 +666,110 @@ def anomaly_flags_list_impl(db: Session, project_id: str) -> dict[str, Any]:
     return env.model_dump(mode="json")
 
 
-# ---- Tool wrappers (SessionLocal-bound; transport-agnostic) ------------------
+# ---- Tool wrappers (SessionLocal-bound; tenant-gated per call) ----------------
 # SDK 2.3 note: `@srv.tool(...)` binds a function to one MCPServer instance's
 # ToolManager. For dual-transport (stdio + streamable-http) we construct TWO
-# instances, so the wrappers are plain functions here and registered via
-# add_tool() inside build_server().
+# instances, so wrappers are built per instance inside build_server() — each
+# bound to its transport's token source — and registered via add_tool().
 
 
-def riskgraph_get(project_id: str) -> dict[str, Any]:
-    with SessionLocal() as db:
-        return riskgraph_impl(db, project_id)
+_SPECIALIST_LABEL = {
+    "riskgraph.get": "riskgraph",
+    "decisions.scores": "decisions.scores",
+    "bidlevel.get": "bidlevel",
+    "anomaly.flags.list": "anomaly.flags",
+    "compliance.checks.list": "compliance.checks",
+}
 
 
-def decisions_scores(project_id: str) -> dict[str, Any]:
-    with SessionLocal() as db:
-        return scores_impl(db, project_id)
+def _unauthorized(specialist: str, started: float) -> dict[str, Any]:
+    # One generic answer for every auth failure: no user/org/role enumeration.
+    return _failed_envelope(
+        specialist=specialist, disclaimer="", code=ErrorCode.UNAUTHORIZED,
+        message="unauthorized", project_id=None, started=started,
+    )
 
 
-def bidlevel_get(project_id: str) -> dict[str, Any]:
-    with SessionLocal() as db:
-        return bidlevel_impl(db, project_id)
+def _foreign_project(db: Session, tenant: Any, project_id: Any, specialist: str, started: float) -> dict[str, Any] | None:
+    """Opaque not-found unless the project belongs to the AUTHENTICATED org."""
+    pid = _parse_uuid(project_id)
+    if pid is None:
+        return None  # the impl reports validation_error
+    project = db.get(Project, pid)
+    if project is None or project.organization_id != tenant.organization_id:
+        return _failed_envelope(
+            specialist=specialist, disclaimer="", code=ErrorCode.PROJECT_NOT_FOUND,
+            message="Project not found.", project_id=None, started=started,
+        )
+    return None
 
 
-def anomaly_flags_list(project_id: str) -> dict[str, Any]:
-    with SessionLocal() as db:
-        return anomaly_flags_list_impl(db, project_id)
+def _gated_original(impl_name: str, tool: str, token_source: Callable[[], str | None]):
+    label = _SPECIALIST_LABEL[tool]  # envelope `specialist` names are unchanged
+    def tool_fn(project_id: str) -> dict[str, Any]:
+        started = time.perf_counter()
+        with SessionLocal() as db:
+            try:
+                tenant = authorize(db, token_source(), tool, get_settings())
+            except TenantAccessDenied:
+                return _unauthorized(label, started)
+            denied = _foreign_project(db, tenant, project_id, label, started)
+            if denied is not None:
+                return denied
+            # Looked up at call time so tests can stub the impl.
+            return globals()[impl_name](db, project_id)
+    return tool_fn
 
 
-def compliance_checks_list(project_id: str) -> dict[str, Any]:
-    with SessionLocal() as db:
-        return compliance_checks_impl(db, project_id)
+def run_specialist(db: Session, **kwargs: Any) -> dict[str, Any]:
+    from app.specialists.runner import execute  # lazy: registry side effects
+    return execute(db, **kwargs)
+
+
+def _gated_specialist(agent: str, tool: str, token_source: Callable[[], str | None]):
+    def tool_fn(project_id: str | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        started = time.perf_counter()
+        with SessionLocal() as db:
+            try:
+                tenant = authorize(db, token_source(), tool, get_settings())
+            except TenantAccessDenied:
+                return _unauthorized(agent, started)
+            project = None
+            if project_id:
+                if _parse_uuid(project_id) is None:
+                    return _failed_envelope(
+                        specialist=agent, disclaimer="", code=ErrorCode.VALIDATION_ERROR,
+                        message="project_id is not a valid UUID", project_id=None, started=started,
+                    )
+                denied = _foreign_project(db, tenant, project_id, agent, started)
+                if denied is not None:
+                    return denied
+                project = db.get(Project, _parse_uuid(project_id))
+            try:
+                # organization_id / role come ONLY from the gate; params cannot override them.
+                return run_specialist(
+                    db, agent=agent, organization_id=tenant.organization_id, project=project,
+                    params=dict(params or {}), trace=False, allow_writes=False,
+                    user_id=tenant.user_id, role=tenant.role,
+                )
+            finally:
+                db.rollback()  # read-only channel: never persist anything
+    return tool_fn
 
 
 _INSTRUCTIONS = (
     "ProcureAI specialists: read-only procurement decision-support tools. "
     "Every response is an Envelope v1.0 with evidence, confidence, "
-    "unknowns and human-escalation hints. No fabricated data."
+    "unknowns and human-escalation hints. No fabricated data. Every call "
+    "requires a ProcureAI-issued token (HTTP: Authorization: Bearer; stdio: "
+    "PROCUREAI_MCP_TOKEN) and is scoped to that token's organization."
 )
 
 
-# (fn, name, description) — single registration surface for every transport.
-# Descriptions preserved verbatim from the previous @server.tool decorators.
-_TOOLS: list[tuple[Any, str, str]] = [
+# (impl name, tool name, description) — descriptions preserved verbatim.
+_TOOLS: list[tuple[str, str, str]] = [
     (
-        riskgraph_get,
+        "riskgraph_impl",
         "riskgraph.get",
         (
             "Return the RiskGraph for a project: per-supplier risk roll-up "
@@ -715,7 +779,7 @@ _TOOLS: list[tuple[Any, str, str]] = [
         ),
     ),
     (
-        decisions_scores,
+        "scores_impl",
         "decisions.scores",
         (
             "Return DecisionTrace weighted scores for a project. Five components "
@@ -726,7 +790,7 @@ _TOOLS: list[tuple[Any, str, str]] = [
         ),
     ),
     (
-        bidlevel_get,
+        "bidlevel_impl",
         "bidlevel.get",
         (
             "Return the BidLevel commercial pivot for a project: BOQ-line × "
@@ -737,7 +801,7 @@ _TOOLS: list[tuple[Any, str, str]] = [
         ),
     ),
     (
-        anomaly_flags_list,
+        "anomaly_flags_list_impl",
         "anomaly.flags.list",
         (
             "List AnomalyFlag rows for a project with the flagged quote's "
@@ -747,7 +811,7 @@ _TOOLS: list[tuple[Any, str, str]] = [
         ),
     ),
     (
-        compliance_checks_list,
+        "compliance_checks_impl",
         "compliance.checks.list",
         (
             "List SpecCheck compliance-check rows for a project with their "
@@ -759,7 +823,12 @@ _TOOLS: list[tuple[Any, str, str]] = [
 
 
 def build_server(with_http_auth: bool = False) -> MCPServer:
-    """Construct a fresh MCPServer with the five read-only tools registered.
+    """Construct a fresh MCPServer with the eleven read-only, tenant-gated tools.
+
+    Every tool runs the same gate (``app.mcp.tenant.authorize``) on every
+    call; only the token source differs: HTTP reads the bearer token the
+    auth middleware accepted, stdio reads ``PROCUREAI_MCP_TOKEN``. T20–T29
+    specialists that write (``document_ocr``) are never registered.
 
     With `with_http_auth=True` the server also carries an HMAC-SHA256
     ``BearerTokenVerifier`` and an ``AuthSettings`` configured for RFC-8707
@@ -790,8 +859,16 @@ def build_server(with_http_auth: bool = False) -> MCPServer:
             required_scopes=scopes,
         )
     srv: MCPServer = MCPServer(**kwargs)
-    for fn, name, description in _TOOLS:
-        srv.add_tool(fn, name=name, description=description)
+    token_source = http_token if with_http_auth else stdio_token
+    for impl_name, name, description in _TOOLS:
+        srv.add_tool(_gated_original(impl_name, name, token_source), name=name, description=description)
+    from app.specialists.registry import all_specs  # lazy: registry side effects
+    for spec in all_specs():
+        if spec.mcp_tool and not spec.writes:
+            srv.add_tool(
+                _gated_specialist(spec.name, spec.mcp_tool, token_source), name=spec.mcp_tool,
+                description=f"{spec.description} [{spec.task}; {spec.method}] Read-only.",
+            )
     return srv
 
 

@@ -16,8 +16,8 @@ from app.models.quote_item import QuoteItem
 from app.models.supplier import Supplier
 
 
-def _mk_project(db, name: str = "Items test") -> Project:
-    p = Project(name=name, status="draft")
+def _mk_project(db, name: str = "Items test", org_id=None) -> Project:
+    p = Project(name=name, status="draft", organization_id=org_id)
     db.add(p)
     db.flush()
     return p
@@ -36,9 +36,9 @@ def _mk_doc(db, project: Project, doc_type: str, filename: str) -> Document:
 # ---- /boq-items --------------------------------------------------------------
 
 
-def test_list_boq_items_returns_project_scoped_rows_ordered_by_line_no(client, db_session):
-    p = _mk_project(db_session, "BOQ scope")
-    other = _mk_project(db_session, "BOQ scope other")
+def test_list_boq_items_returns_project_scoped_rows_ordered_by_line_no(v2_buyer_client, db_session):
+    p = _mk_project(db_session, "BOQ scope", org_id=v2_buyer_client.buyer_org_id)
+    other = _mk_project(db_session, "BOQ scope other", org_id=v2_buyer_client.buyer_org_id)
     d = _mk_doc(db_session, p, "boq", "boq.pdf")
     d_other = _mk_doc(db_session, other, "boq", "boq_other.pdf")
     db_session.add(BoqItem(
@@ -58,7 +58,7 @@ def test_list_boq_items_returns_project_scoped_rows_ordered_by_line_no(client, d
     ))
     db_session.flush()
 
-    r = client.get(f"/projects/{p.id}/boq-items")
+    r = v2_buyer_client.get(f"/projects/{p.id}/boq-items")
     assert r.status_code == 200, r.text
     body = r.json()
     assert [row["item_code"] for row in body] == ["BOQ-001", "BOQ-002"]
@@ -67,24 +67,24 @@ def test_list_boq_items_returns_project_scoped_rows_ordered_by_line_no(client, d
     assert body[0]["quantity"] == "10.0000"
 
 
-def test_list_boq_items_empty_project(client, db_session):
-    p = _mk_project(db_session, "BOQ empty")
+def test_list_boq_items_empty_project(v2_buyer_client, db_session):
+    p = _mk_project(db_session, "BOQ empty", org_id=v2_buyer_client.buyer_org_id)
     db_session.flush()
-    r = client.get(f"/projects/{p.id}/boq-items")
+    r = v2_buyer_client.get(f"/projects/{p.id}/boq-items")
     assert r.status_code == 200
     assert r.json() == []
 
 
-def test_list_boq_items_nonexistent_project_404(client):
-    r = client.get("/projects/00000000-0000-0000-0000-000000000000/boq-items")
+def test_list_boq_items_nonexistent_project_404(v2_buyer_client):
+    r = v2_buyer_client.get("/projects/00000000-0000-0000-0000-000000000000/boq-items")
     assert r.status_code == 404
 
 
 # ---- /quote-items ------------------------------------------------------------
 
 
-def test_list_quote_items_includes_supplier_name_when_linked(client, db_session):
-    p = _mk_project(db_session, "QI supplier")
+def test_list_quote_items_includes_supplier_name_when_linked(v2_buyer_client, db_session):
+    p = _mk_project(db_session, "QI supplier", org_id=v2_buyer_client.buyer_org_id)
     d = _mk_doc(db_session, p, "quotation", "q.pdf")
     s = Supplier(name="Volteq Pvt Ltd")
     db_session.add(s)
@@ -103,7 +103,7 @@ def test_list_quote_items_includes_supplier_name_when_linked(client, db_session)
     ))
     db_session.flush()
 
-    r = client.get(f"/projects/{p.id}/quote-items")
+    r = v2_buyer_client.get(f"/projects/{p.id}/quote-items")
     assert r.status_code == 200, r.text
     body = r.json()
     assert len(body) == 2
@@ -117,14 +117,14 @@ def test_list_quote_items_includes_supplier_name_when_linked(client, db_session)
     assert second["supplier_name"] is None
 
 
-def test_list_quote_items_empty_project(client, db_session):
-    p = _mk_project(db_session, "QI empty")
+def test_list_quote_items_empty_project(v2_buyer_client, db_session):
+    p = _mk_project(db_session, "QI empty", org_id=v2_buyer_client.buyer_org_id)
     db_session.flush()
-    r = client.get(f"/projects/{p.id}/quote-items")
+    r = v2_buyer_client.get(f"/projects/{p.id}/quote-items")
     assert r.status_code == 200
     assert r.json() == []
 
 
-def test_list_quote_items_nonexistent_project_404(client):
-    r = client.get("/projects/00000000-0000-0000-0000-000000000000/quote-items")
+def test_list_quote_items_nonexistent_project_404(v2_buyer_client):
+    r = v2_buyer_client.get("/projects/00000000-0000-0000-0000-000000000000/quote-items")
     assert r.status_code == 404

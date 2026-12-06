@@ -3,12 +3,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, useLocation } from "react-router";
 
 import { SESSION_EXPIRED_EVENT, whoami, type WhoAmI } from "@/lib/api";
+import { homeForRole, workspaceForRole, type Workspace } from "@/lib/roles";
 
 /** Runs a /auth/me probe and renders children only when a session is
  *  established. On 401 (or a global SESSION_EXPIRED event mid-session) the
  *  caller is routed to /login. Session-expiry listener clears every cached
- *  query so stale data cannot linger across accounts. */
-export default function AuthGate({ children }: { children: ReactNode }) {
+ *  query so stale data cannot linger across accounts.
+ *
+ *  With `workspace`, a signed-in user whose server-signed role belongs to a
+ *  different workspace is sent to their own home instead (e.g. a supplier
+ *  opening /dashboard lands on /supplier). Without it, any session passes. */
+export default function AuthGate({ children, workspace }: { children: ReactNode; workspace?: Workspace }) {
   const location = useLocation();
   const queryClient = useQueryClient();
 
@@ -40,6 +45,9 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   }
   if (query.isError || !query.data) {
     return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
+  }
+  if (workspace && workspaceForRole(query.data.role) !== workspace) {
+    return <Navigate to={homeForRole(query.data.role)} replace />;
   }
   return <>{children}</>;
 }

@@ -29,6 +29,7 @@ import pytest
 from mcp.server.transport_security import TransportSecuritySettings
 
 from app.mcp.auth import BearerTokenVerifier
+from tests import _mcp_fakes as F
 from app.mcp.server import build_server
 
 # Attribute shadowing: app.mcp.__init__ re-exports `server` (the MCPServer
@@ -77,11 +78,13 @@ def _sign_token(payload: dict[str, Any], *, secret: str = _SECRET) -> str:
 def _valid_payload(**overrides: Any) -> dict[str, Any]:
     now = int(time.time())
     base: dict[str, Any] = {
-        "sub": "amber",
+        "sub": "11111111-1111-4111-8111-111111111111",  # user id claim
         "iat": now - 1,
         "exp": now + 600,
         "scope": list(_REQUIRED_LIST),
         "aud": _RESOURCE,
+        "org": "22222222-2222-4222-8222-222222222222",  # organization id claim
+        "role": "procurement_officer",
     }
     base.update(overrides)
     return base
@@ -258,9 +261,12 @@ def test_production_verifier_rejects_missing_required_scope_with_401(asgi_app):
 # ---- 6. HTTP / stdio parity -------------------------------------------------
 
 
+# Five original tools + six T20–T29 specialists (all tenant-gated per call).
 _SLICE5_NAMES = {
     "riskgraph.get", "decisions.scores", "compliance.checks.list",
     "bidlevel.get", "anomaly.flags.list",
+    "leadtime.predict", "schedule.risk.assess", "speccheck.semantic.evaluate",
+    "matching.rerank", "alternatives.find", "supplier.prequalify",
 }
 
 
@@ -276,40 +282,17 @@ def test_http_and_stdio_expose_identical_tool_names_and_schemas(patch_settings):
 # ---- 7. Authenticated tool call reaches the wrapper (safe stub) ------------
 
 
-class _NoopSessionCM:
-    """SessionLocal() stand-in: the stubbed impl does not touch the DB."""
-
-    def __enter__(self): return None
-    def __exit__(self, *_a): return False
-
-
-def test_initialize_handshake_then_tool_call_invokes_stub(patch_settings, monkeypatch):
+def _http_tool_call(monkeypatch, db, token: str, tool: str, arguments: dict[str, Any]):
     """Full MCP wire exchange over Streamable HTTP in stateful mode with
     JSON responses (no SSE parsing):
 
       1. POST initialize  → captures ``mcp-session-id`` header.
       2. POST notifications/initialized (session id attached).
-      3. POST tools/call  → invokes the stubbed ``riskgraph_impl``.
+      3. POST tools/call  → tenant gate → (stubbed) impl.
 
-    Monkeypatches `SessionLocal` to a no-op context manager and
-    `riskgraph_impl` to a recording stub — DB is not touched.
+    ``SessionLocal`` is a ``FakeDB`` — the DB is not touched.
     """
-    calls: list[dict[str, Any]] = []
-
-    def _stub_riskgraph_impl(db, project_id):
-        # Same signature as production. `db` is None (noop CM).
-        calls.append({"project_id": str(project_id)})
-        return {
-            "specialist": "riskgraph",
-            "specialist_version": "0.1",
-            "envelope_version": "1.0",
-            "status": "ok",
-            "payload": {"project_id": str(project_id), "suppliers": []},
-        }
-
-    monkeypatch.setattr(_srv_mod, "SessionLocal", lambda: _NoopSessionCM())
-    monkeypatch.setattr(_srv_mod, "riskgraph_impl", _stub_riskgraph_impl)
-
+    monkeypatch.setattr(_srv_mod, "SessionLocal", lambda: F.FakeSessionCM(db))
     srv = build_server(with_http_auth=True)
     app = srv.streamable_http_app(
         streamable_http_path="/mcp",
@@ -320,7 +303,6 @@ def test_initialize_handshake_then_tool_call_invokes_stub(patch_settings, monkey
             enable_dns_rebinding_protection=False,
         ),
     )
-    token = _sign_token(_valid_payload())
     auth_headers = {**_MCP_HEADERS, "Authorization": f"Bearer {token}"}
 
     async def _flow():
@@ -353,25 +335,108 @@ def test_initialize_handshake_then_tool_call_invokes_stub(patch_settings, monkey
 
                 call_body = {
                     "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                    "params": {
-                        "name": "riskgraph.get",
-                        "arguments": {
-                            "project_id": "00000000-0000-0000-0000-000000000000",
-                        },
-                    },
+                    "params": {"name": tool, "arguments": arguments},
                 }
-                r_call = await c.post("/mcp", json=call_body, headers=sid_headers)
-                return r_call
+                return await c.post("/mcp", json=call_body, headers=sid_headers)
 
     r = asyncio.run(_flow())
     assert r.status_code == 200, (r.status_code, r.text)
-    # Mock invoked exactly once with the forwarded project_id.
-    assert len(calls) == 1, f"stub not invoked; response={r.text!r}"
-    assert calls[0]["project_id"] == "00000000-0000-0000-0000-000000000000"
-    # JSON-RPC response envelope carries the result from our stub.
     body = r.json()
-    assert body.get("id") == 2
-    assert "result" in body, body
+    assert body.get("id") == 2 and "result" in body, body
+    return body["result"]["structuredContent"]
+
+
+def _identity(db, role: str = "procurement_officer", kind: str = "buyer"):
+    org = db.org(kind)
+    uid = db.member(org, role)
+    return org, uid, _sign_token(_valid_payload(sub=str(uid), org=str(org), role=role))
+
+
+@pytest.fixture
+def stub_riskgraph(monkeypatch):
+    calls: list[str] = []
+
+    def _stub_riskgraph_impl(db, project_id):
+        calls.append(str(project_id))
+        return {
+            "specialist": "riskgraph",
+            "specialist_version": "0.1",
+            "envelope_version": "1.0",
+            "status": "ok",
+            "payload": {"project_id": str(project_id), "suppliers": []},
+        }
+
+    monkeypatch.setattr(_srv_mod, "riskgraph_impl", _stub_riskgraph_impl)
+    return calls
+
+
+def test_initialize_handshake_then_tool_call_invokes_stub(patch_settings, monkeypatch, stub_riskgraph):
+    db = F.FakeDB()
+    org, _, token = _identity(db)
+    pid = str(db.project(org))
+    out = _http_tool_call(monkeypatch, db, token, "riskgraph.get", {"project_id": pid})
+    # Gate passed: impl invoked exactly once with the forwarded project_id.
+    assert stub_riskgraph == [pid]
+    assert out["status"] == "ok"
+
+
+def test_http_cross_tenant_project_is_not_found(patch_settings, monkeypatch, stub_riskgraph):
+    db = F.FakeDB()
+    _, _, token_a = _identity(db)
+    foreign = str(db.project(db.org("buyer")))
+    out = _http_tool_call(monkeypatch, db, token_a, "riskgraph.get", {"project_id": foreign})
+    assert out["error"]["code"] == "project_not_found"
+    assert stub_riskgraph == []
+
+
+def test_http_transport_valid_but_revoked_membership_denied(patch_settings, monkeypatch, stub_riskgraph):
+    # Token passes the transport verifier (signature/scope/audience) but the
+    # per-call T31 re-check fails: membership removed after issuance.
+    from app.models.organization_membership import OrganizationMembership
+    db = F.FakeDB()
+    org, uid, token = _identity(db)
+    pid = str(db.project(org))
+    del db.rows[(OrganizationMembership, (uid, org))]
+    out = _http_tool_call(monkeypatch, db, token, "riskgraph.get", {"project_id": pid})
+    assert out["error"]["code"] == "unauthorized"
+    assert stub_riskgraph == []
+
+
+@pytest.mark.parametrize("role,kind", [("supplier_owner_admin", "supplier"),
+                                       ("platform_super_admin", "platform")])
+def test_http_non_buyer_roles_denied(patch_settings, monkeypatch, stub_riskgraph, role, kind):
+    db = F.FakeDB()
+    org, _, token = _identity(db, role=role, kind=kind)
+    out = _http_tool_call(monkeypatch, db, token, "riskgraph.get", {"project_id": str(db.project(org))})
+    assert out["error"]["code"] == "unauthorized"
+    assert stub_riskgraph == []
+
+
+def test_http_specialist_bound_to_token_org(patch_settings, monkeypatch):
+    db = F.FakeDB()
+    org, uid, token = _identity(db, role="buyer_approver")
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(_srv_mod, "run_specialist",
+                        lambda _db, **kw: seen.append(kw) or {"status": "ok", "envelope_version": "1.0"})
+    out = _http_tool_call(monkeypatch, db, token, "leadtime.predict",
+                          {"project_id": str(db.project(org)),
+                           "params": {"organization_id": "33333333-3333-4333-8333-333333333333"}})
+    assert out["status"] == "ok"
+    assert seen[0]["organization_id"] == org and seen[0]["user_id"] == uid
+    assert seen[0]["allow_writes"] is False
+
+
+def test_http_does_not_fall_back_to_stdio_env_token(patch_settings, monkeypatch, stub_riskgraph):
+    # A stdio token in the server environment must never authorise an HTTP
+    # request: the HTTP instance reads only the request's bearer token.
+    db = F.FakeDB()
+    org, _, good = _identity(db)
+    _, _, other_org_token = _identity(db)
+    monkeypatch.setenv("PROCUREAI_MCP_TOKEN", good)
+    out = _http_tool_call(monkeypatch, db, other_org_token, "riskgraph.get",
+                          {"project_id": str(db.project(org))})
+    assert out["error"]["code"] == "project_not_found"
+    assert stub_riskgraph == []
 
 
 # ---- 8. Session lifecycle ---------------------------------------------------
@@ -402,6 +467,6 @@ def test_stdio_entrypoint_main_still_callable():
     assert callable(stdio_main)
 
 
-def test_stdio_build_lists_the_five_tools():
+def test_stdio_build_lists_the_eleven_tools():
     names = {t.name for t in asyncio.run(build_server().list_tools())}
     assert names == _SLICE5_NAMES

@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.models.mixins import TimestampMixin
+from app.models.mixins import DisplayIdMixin, TimestampMixin
 
 
 class UserStatus(str, enum.Enum):
@@ -25,7 +25,7 @@ class UserStatus(str, enum.Enum):
     PENDING_VERIFICATION = "pending_verification"
 
 
-class User(Base, TimestampMixin):
+class User(Base, TimestampMixin, DisplayIdMixin):
     __tablename__ = "app_user"
     __table_args__ = (
         CheckConstraint(

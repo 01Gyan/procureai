@@ -45,7 +45,8 @@ _HEADER_ALIASES: dict[str, set[str]] = {
     "code": {"item code", "code", "item code / make", "make",
              "catalogue code", "material code"},
     "qty": {"quantity", "qty", "qnty", "qty in nos",
-            "nos", "quantity in nos"},
+            "nos", "quantity in nos",
+            "required quantity", "required qty"},
     "unit": {"unit", "units", "uom", "uom unit", "unit of measure"},
     "estimated_rate": {"estimated rate", "rate", "est rate",
                        "estimated rate in rs", "rate in rs",
@@ -58,8 +59,11 @@ _HEADER_ALIASES: dict[str, set[str]] = {
 
 
 def _norm_header(s: str) -> str:
-    """Collapse whitespace / newlines, lowercase, strip trailing punctuation."""
-    text = " ".join((s or "").lower().replace("\n", " ").split())
+    """Collapse whitespace / newlines / underscores, lowercase, strip trailing
+    punctuation. Underscore-separated headers (``Item_No``, ``Required_Quantity``)
+    are a common export shape; we treat ``_`` as whitespace so they normalise
+    to the same tokens as space-separated labels."""
+    text = " ".join((s or "").lower().replace("\n", " ").replace("_", " ").split())
     while text and text[-1] in ".:,;/ ":
         text = text[:-1]
     return text.strip()
@@ -154,7 +158,10 @@ def parse_boq_excel(path: Path, original_filename: str = "") -> ParseBoqResult:
             doc_warnings=[f"unsupported_boq_layout:no_header_row_in_sheet:{chosen.name}"],
         )
 
-    required = ("sl", "desc", "qty", "unit", "estimated_rate")
+    # `estimated_rate` is authority-side and absent from buyer BOQs; keep it
+    # OPTIONAL so buyer workbooks still parse. Missing presence is recorded
+    # per-row as `missing_estimated_rate` instead of a document-wide reject.
+    required = ("sl", "desc", "qty", "unit")
     missing = [h for h in required if h not in headers]
     if missing:
         return ParseBoqResult(
@@ -225,12 +232,12 @@ def _load_xlsx(path: Path) -> list[_CanonSheet]:
 # --- Sheet + header-row selection ----------------------------------------
 
 def _pick_boq_sheet(sheets: list[_CanonSheet]) -> _CanonSheet | None:
-    """First choice: a sheet whose name starts with BoQ / BOQ (case-insensitive)
-    or contains 'bill of quantit'. Fallback: the first sheet whose first 30
-    rows contain ≥3 recognised header labels."""
+    """First choice: a sheet whose name CONTAINS 'boq' (case-insensitive,
+    covers 'BoQ1', 'Buyer_BOQ', 'Final BOQ') or 'bill of quantit'. Fallback:
+    the first sheet whose first 30 rows contain ≥3 recognised header labels."""
     for cs in sheets:
         n = cs.name.lower()
-        if n.startswith("boq") or "bill of quantit" in n:
+        if "boq" in n or "bill of quantit" in n:
             return cs
     for cs in sheets:
         if _find_header_row(cs.rows, limit=30)[0] is not None:
@@ -257,6 +264,35 @@ def _find_header_row(
     return None, {}
 
 
+# --- Sl.No. coercion ------------------------------------------------------
+
+def _coerce_sl_number(sl_val: Any) -> float | int | None:
+    """Return the numeric value of a Sl.No. cell, or None if it isn't numeric.
+
+    Accepts real ints/floats as well as text-formatted numeric strings like
+    "1", "02", "3.0" — some workbooks text-format the column. Booleans and
+    anything containing non-numeric characters are rejected.
+    """
+    if isinstance(sl_val, bool):
+        return None
+    if isinstance(sl_val, (int, float)):
+        return sl_val
+    if isinstance(sl_val, str):
+        s = sl_val.strip()
+        if not s:
+            return None
+        try:
+            f = float(s)
+        except ValueError:
+            return None
+        return int(f) if f.is_integer() else f
+    return None
+
+
+def _is_numeric_sl(sl_val: Any) -> bool:
+    return _coerce_sl_number(sl_val) is not None
+
+
 # --- Priced-row extraction -----------------------------------------------
 
 def _extract_priced_rows(
@@ -278,25 +314,44 @@ def _extract_priced_rows(
     skipped_parent = 0
     skipped_other = 0
 
+    has_est_header = "estimated_rate" in headers
+
     for row in data_rows:
         sl_val = row.cells.get(headers["sl"], (None, False))[0]
         desc_val, desc_is_text = row.cells.get(headers["desc"], (None, False))
-        est_val = row.cells.get(headers["estimated_rate"], (None, False))[0]
-
-        is_numeric_sl = isinstance(sl_val, (int, float)) and not isinstance(sl_val, bool)
-        is_numeric_est = (
-            isinstance(est_val, (int, float))
-            and not isinstance(est_val, bool)
-            and est_val > 0
+        est_val = (
+            row.cells.get(headers["estimated_rate"], (None, False))[0]
+            if has_est_header else None
         )
+
+        # Accept Sl.No. that comes through as a number OR as a numeric string
+        # ("1", "2.0") — some workbooks text-format the column. Any truly
+        # non-numeric value (letters, blanks) still fails the check.
+        is_numeric_sl = _is_numeric_sl(sl_val)
         has_text_desc = desc_is_text and isinstance(desc_val, str) and desc_val.strip()
 
-        if not (is_numeric_sl and is_numeric_est and has_text_desc):
-            if is_numeric_sl and not is_numeric_est:
-                skipped_parent += 1
-            else:
+        if has_est_header:
+            # Authority template: Sl.No. numeric + desc text + estimated rate
+            # numeric > 0 is the long-standing priced-row rule. Parent rows
+            # (no rate) are counted-and-skipped as before.
+            is_numeric_est = (
+                isinstance(est_val, (int, float))
+                and not isinstance(est_val, bool)
+                and est_val > 0
+            )
+            if not (is_numeric_sl and is_numeric_est and has_text_desc):
+                if is_numeric_sl and not is_numeric_est:
+                    skipped_parent += 1
+                else:
+                    skipped_other += 1
+                continue
+        else:
+            # Buyer BOQ: no Estimated Rate column at all. Row identity is
+            # Sl.No. numeric + desc text; the authority rate is recorded as
+            # missing and surfaced per-row below.
+            if not (is_numeric_sl and has_text_desc):
                 skipped_other += 1
-            continue
+                continue
 
         priced_counter += 1
         qty_val = row.cells.get(headers["qty"], (None, False))[0]
@@ -330,27 +385,35 @@ def _extract_priced_rows(
             "description": f"{header_letters['desc']}{row.excel_row}",
             "quantity": f"{header_letters['qty']}{row.excel_row}",
             "unit": f"{header_letters['unit']}{row.excel_row}",
-            "estimated_rate": f"{header_letters['estimated_rate']}{row.excel_row}",
         }
+        if has_est_header:
+            cells_ref["estimated_rate"] = f"{header_letters['estimated_rate']}{row.excel_row}"
         if "code" in headers:
             cells_ref["item_code"] = f"{header_letters['code']}{row.excel_row}"
         if "total_amount" in headers:
             cells_ref["total_amount"] = f"{header_letters['total_amount']}{row.excel_row}"
 
-        try:
-            estimated_rate_str = str(Decimal(str(est_val)))
-        except (InvalidOperation, ValueError):
-            estimated_rate_str = str(est_val)
+        if has_est_header:
+            try:
+                estimated_rate_str: str | None = str(Decimal(str(est_val)))
+            except (InvalidOperation, ValueError):
+                estimated_rate_str = str(est_val)
+        else:
+            # Buyer BOQ: no authority rate; surface as a per-row warning so
+            # downstream review can see the gap on this line.
+            estimated_rate_str = None
+            row_warnings.append("missing_estimated_rate")
 
+        sl_number = _coerce_sl_number(sl_val)
         source_ref: dict[str, Any] = {
             "filename": original_filename or "",
             "sheet": sheet_name,
             "excel_row": row.excel_row,
-            "sl_no": int(sl_val) if float(sl_val).is_integer() else float(sl_val),
+            "sl_no": sl_number if sl_number is not None else sl_val,
             "cells": cells_ref,
             # Authority's estimated rate — reference only. Downstream must NOT
             # treat this as a supplier bid / basic rate; it comes from the
-            # tender template itself.
+            # tender template itself. `null` when the workbook is a buyer BOQ.
             "estimated_rate": estimated_rate_str,
         }
         if isinstance(total_val, (int, float)) and not isinstance(total_val, bool):

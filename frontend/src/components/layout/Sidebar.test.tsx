@@ -53,8 +53,8 @@ describe("<Sidebar />", () => {
     expect(await screen.findByTestId(`sidebar-project-${P1}`)).toBeInTheDocument();
     expect(screen.getByTestId(`sidebar-project-${P2}`)).toBeInTheDocument();
     // Section lists are collapsed by default.
-    expect(screen.queryByTestId(`sidebar-section-${P1}-matching`)).toBeNull();
-    expect(screen.queryByTestId(`sidebar-section-${P2}-matching`)).toBeNull();
+    expect(screen.queryByTestId(`sidebar-section-${P1}-requirements`)).toBeNull();
+    expect(screen.queryByTestId(`sidebar-section-${P2}-requirements`)).toBeNull();
   });
 
   it("collapses the whole Projects group on toggle and hides the project list", async () => {
@@ -68,7 +68,7 @@ describe("<Sidebar />", () => {
     expect(screen.queryByTestId(`sidebar-project-${P1}`)).toBeNull();
   });
 
-  it("expanding a project reveals all 8 numbered section links + Review & Approval", async () => {
+  it("expanding a project reveals the four primary section links + Review & Approval", async () => {
     mountAt("/dashboard");
     await screen.findByTestId(`sidebar-project-${P1}`);
     const user = userEvent.setup();
@@ -78,7 +78,7 @@ describe("<Sidebar />", () => {
     }
     expect(screen.getByTestId(`sidebar-section-${P1}-review`)).toBeInTheDocument();
     // Sibling project's sections are NOT revealed by expanding P1.
-    expect(screen.queryByTestId(`sidebar-section-${P2}-matching`)).toBeNull();
+    expect(screen.queryByTestId(`sidebar-section-${P2}-requirements`)).toBeNull();
   });
 
   it("builds project-scoped section links with the project id in the href — no shared state between projects", async () => {
@@ -88,26 +88,26 @@ describe("<Sidebar />", () => {
     await user.click(screen.getByTestId(`sidebar-project-toggle-${P1}`));
     await user.click(screen.getByTestId(`sidebar-project-toggle-${P2}`));
 
-    const p1Matching = screen.getByTestId(`sidebar-section-${P1}-matching`) as HTMLAnchorElement;
-    const p2Matching = screen.getByTestId(`sidebar-section-${P2}-matching`) as HTMLAnchorElement;
-    expect(p1Matching.getAttribute("href")).toBe(`/projects/${P1}#sec-matching`);
-    expect(p2Matching.getAttribute("href")).toBe(`/projects/${P2}#sec-matching`);
+    const p1Req = screen.getByTestId(`sidebar-section-${P1}-requirements`) as HTMLAnchorElement;
+    const p2Req = screen.getByTestId(`sidebar-section-${P2}-requirements`) as HTMLAnchorElement;
+    expect(p1Req.getAttribute("href")).toBe(`/projects/${P1}#sec-requirements`);
+    expect(p2Req.getAttribute("href")).toBe(`/projects/${P2}#sec-requirements`);
 
     const p1Review = screen.getByTestId(`sidebar-section-${P1}-review`) as HTMLAnchorElement;
     expect(p1Review.getAttribute("href")).toBe(`/review?project=${P1}`);
   });
 
   it("highlights the active project when route matches, and the active section when the hash matches", async () => {
-    mountAt(`/projects/${P1}#sec-speccheck`);
+    mountAt(`/projects/${P1}#sec-evaluation`);
     await screen.findByTestId(`sidebar-project-${P1}`);
     const user = userEvent.setup();
     await user.click(screen.getByTestId(`sidebar-project-toggle-${P1}`));
 
     // Active section — our markup applies the accent bg to the matched link.
-    const active = screen.getByTestId(`sidebar-section-${P1}-speccheck`);
+    const active = screen.getByTestId(`sidebar-section-${P1}-evaluation`);
     expect(active.className).toMatch(/bg-\[var\(--color-accent\)\]/);
     // Non-matching section is NOT active.
-    const inactive = screen.getByTestId(`sidebar-section-${P1}-matching`);
+    const inactive = screen.getByTestId(`sidebar-section-${P1}-overview`);
     expect(inactive.className).not.toMatch(/font-medium/);
   });
 
@@ -133,7 +133,7 @@ describe("<Sidebar />", () => {
     const user = userEvent.setup();
     await user.click(screen.getByTestId(`sidebar-project-toggle-${P2}`));
     const p2Group = screen.getByTestId(`sidebar-project-${P2}`);
-    const bidlevel = within(p2Group).getByTestId(`sidebar-section-${P2}-bidlevel`) as HTMLAnchorElement;
-    expect(bidlevel.getAttribute("href")).toBe(`/projects/${P2}#sec-bidlevel`);
+    const suppliers = within(p2Group).getByTestId(`sidebar-section-${P2}-suppliers`) as HTMLAnchorElement;
+    expect(suppliers.getAttribute("href")).toBe(`/projects/${P2}#sec-suppliers`);
   });
 });

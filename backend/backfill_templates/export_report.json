@@ -1,0 +1,18 @@
+{
+  "null_counts": {
+    "project.organization_id": 0,
+    "supplier.organization_id": 0,
+    "document.organization_id": 0,
+    "document.uploader_organization_id": 0
+  },
+  "rows_written": {
+    "projects": 0,
+    "suppliers": 0,
+    "documents": 0
+  },
+  "files_written": {
+    "projects": "backfill_templates\\projects.csv",
+    "suppliers": "backfill_templates\\suppliers.csv",
+    "documents": "backfill_templates\\documents.csv"
+  }
+}
